@@ -4,6 +4,7 @@ import logging
 
 import asyncpg
 
+from sift.index.qdrant import VectorStore
 from sift.index.writer import unchanged, write_page
 from sift.pipeline.chunk import chunk
 from sift.pipeline.embed import Embedder, embedding_input
@@ -25,7 +26,13 @@ def page_payload(page: Page) -> dict:
     }
 
 
-async def index_page(conn: asyncpg.Connection, embedder: Embedder, payload: dict) -> str:
+async def index_page(
+    conn: asyncpg.Connection,
+    embedder: Embedder,
+    payload: dict,
+    *,
+    vector_store: VectorStore | None = None,
+) -> str:
     page = Page(
         url=payload["url"],
         title=payload.get("title") or payload["url"],
@@ -42,7 +49,7 @@ async def index_page(conn: asyncpg.Connection, embedder: Embedder, payload: dict
     vectors = await embedder.embed_passages(
         [embedding_input(page.title, s.heading, page.text[s.start : s.end]) for s in spans]
     )
-    await write_page(conn, page, spans, vectors)
+    await write_page(conn, page, spans, vectors, vector_store=vector_store)
     return f"indexed {len(spans)} passages"
 
 

@@ -147,3 +147,49 @@ def test_index_only_request_skips_live_engines(client):
     assert body["providers_used"] == []  # the fixture's index is empty: nothing local either
     assert body["providers_skipped"] == {"live": "index_only"}
     assert body["cache_hit"] is False
+
+
+# ------------------------------------------- vector store health (bug-fix T2)
+
+
+def _client_with_index(index):
+    providers = [FakeProvider("hn", [Candidate("https://b.dev/x", "B", "snippet", "hn")])]
+
+    @asynccontextmanager
+    async def lifespan(app):
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        quota = QuotaManager(r, {p.name: (None, "month") for p in providers})
+        app.state.engine = Engine(
+            Settings(), providers, quota, embedder=FakeEmbedder(), index=index
+        )
+        app.state.query_cache = QueryCache(r)
+        app.state.rate_limiter = RateLimiter(r)
+        yield
+
+    return TestClient(create_app(lifespan))
+
+
+def test_health_reports_vector_store_down():
+    from types import SimpleNamespace
+
+    from .conftest import DownStore
+
+    with _client_with_index(SimpleNamespace(vector_store=DownStore())) as c:
+        body = c.get("/v1/health").json()
+    assert body["vector_store"]["status"] == "unreachable"
+    assert "down" in body["vector_store"]["error"]
+
+
+def test_health_reports_pgvector_ok():
+    from types import SimpleNamespace
+
+    from sift.index.qdrant import PgVectorStore
+
+    with _client_with_index(SimpleNamespace(vector_store=PgVectorStore())) as c:
+        body = c.get("/v1/health").json()
+    assert body["vector_store"] == {"backend": "pgvector", "status": "ok", "error": None}
+
+
+def test_health_without_local_index():
+    with _client_with_index(None) as c:
+        assert c.get("/v1/health").json()["vector_store"] is None

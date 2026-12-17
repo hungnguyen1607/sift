@@ -260,3 +260,79 @@ async def test_similar_finds_neighbours_by_meaning_and_excludes_the_source(pool)
     assert hits[0].score > hits[1].score
     assert 0.0 < hits[1].score < hits[0].score <= 1.0
     assert len({u for u in ranked}) == len(ranked)  # one passage per page
+
+
+# --------------------------------------------- outages + queue (bug-fix T4)
+
+
+async def test_evict_rolls_back_when_vector_store_down(pool):
+    from sift.index.maintenance import evict_pages
+    from sift.index.qdrant import VectorStoreUnavailable
+
+    from .conftest import DownStore
+
+    emb = FakeEmbedder()
+    for i in range(3):
+        await queue.enqueue(pool, "index_page", page_payload(page(url=f"https://d{i}.com/")))
+        await run_once(pool, emb)
+    async with pool.acquire() as c:
+        with pytest.raises(VectorStoreUnavailable):
+            await evict_pages(c, max_pages=1, vector_store=DownStore())
+        assert await c.fetchval("SELECT count(*) FROM pages") == 3  # rolled back
+
+
+async def test_defer_keeps_attempts(pool):
+    jid = await queue.enqueue(pool, "index_page", {"url": "https://a.dev"})
+    async with pool.acquire() as conn:
+        job = await queue.claim(conn)
+        assert job.attempts == 1
+        await queue.defer(conn, job, "VectorStoreUnavailable: down", delay_s=60)
+    row = await pool.fetchrow(
+        "SELECT status, attempts, last_error, "
+        "run_after > now() + interval '50 seconds' AS later FROM jobs WHERE id = $1",
+        jid,
+    )
+    assert (row["status"], row["attempts"], row["later"]) == ("queued", 0, True)
+    assert row["last_error"].startswith("VectorStoreUnavailable")
+
+
+async def test_jobs_retry_requeues_failed(pool, capsys):
+    from sift.cli.sift import _jobs_failed, _jobs_retry
+
+    ids = [await queue.enqueue(pool, "index_page", {"url": f"https://a.dev/{i}"}) for i in range(3)]
+    await pool.execute(
+        "UPDATE jobs SET status = 'failed', attempts = 3, last_error = 'boom' "
+        "WHERE id = ANY($1::bigint[])",
+        ids[:2],
+    )
+    await pool.execute("UPDATE jobs SET status = 'done' WHERE id = $1", ids[2])
+
+    await _jobs_failed(pool, 20)
+    assert "https://a.dev/0" in capsys.readouterr().out
+    await _jobs_retry(pool, None, dry_run=True)
+    assert "2 failed jobs would be requeued" in capsys.readouterr().out
+    await _jobs_retry(pool, None, dry_run=False)
+    assert "requeued 2 jobs" in capsys.readouterr().out
+    rows = await pool.fetch("SELECT status, attempts FROM jobs ORDER BY id")
+    assert [(r["status"], r["attempts"]) for r in rows] == [
+        ("queued", 0),
+        ("queued", 0),
+        ("done", 0),
+    ]
+
+
+async def test_drop_and_rebuild_pg_vector_index(pool):
+    from sift.index.maintenance import (
+        drop_pg_vector_index,
+        pg_vector_index_exists,
+        rebuild_hnsw,
+    )
+
+    async with pool.acquire() as c:
+        assert await pg_vector_index_exists(c)
+    await drop_pg_vector_index(pool)
+    async with pool.acquire() as c:
+        assert not await pg_vector_index_exists(c)
+    await rebuild_hnsw(pool)
+    async with pool.acquire() as c:
+        assert await pg_vector_index_exists(c)

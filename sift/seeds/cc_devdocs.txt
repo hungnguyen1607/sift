@@ -1,0 +1,43 @@
+# Developer documentation imported from Common Crawl:
+#   sift crawl --cc-patterns sift/seeds/cc_devdocs.txt --max-pages 175
+# One URL prefix per line (end paths with / or /*), then an optional source label.
+# Checked 2026-12-16 against CC-MAIN-2026-47/-43/-39: every line has ≥40 English
+# pages. Sites move their docs (Django, PyTorch, Pydantic and Laravel did), so
+# re-check with --dry-run --max-pages 10 before a big import.
+
+docs.python.org/3/*                        python
+developer.mozilla.org/en-US/docs/*         mdn
+react.dev/*                                react
+doc.rust-lang.org/stable/*                 rust
+doc.rust-lang.org/book/*                   rust-book
+go.dev/doc/*                               go
+www.typescriptlang.org/docs/*              typescript
+nextjs.org/docs/*                          nextjs
+vuejs.org/guide/*                          vue
+svelte.dev/docs/*                          svelte
+tailwindcss.com/docs/*                     tailwind
+nodejs.org/api/*                           node
+docs.djangoproject.com/en/6.1/*            django
+flask.palletsprojects.com/en/stable/*      flask
+fastapi.tiangolo.com/*                     fastapi
+pydantic.dev/docs/validation/latest/*      pydantic
+docs.sqlalchemy.org/en/20/*                sqlalchemy
+numpy.org/doc/stable/*                     numpy
+pandas.pydata.org/docs/*                   pandas
+docs.pytorch.org/docs/stable/*             pytorch
+scikit-learn.org/stable/*                  sklearn
+www.postgresql.org/docs/current/*          postgres
+sqlite.org/*                               sqlite
+redis.io/docs/latest/*                     redis
+kubernetes.io/docs/*                       kubernetes
+docs.docker.com/*                          docker
+git-scm.com/docs/*                         git
+docs.github.com/en/*                       github
+nginx.org/en/docs/*                        nginx
+man7.org/linux/man-pages/*                 linux-man
+kotlinlang.org/docs/*                      kotlin
+guides.rubyonrails.org/*                   rails
+laravel.com/framework/docs/13.x/*          laravel
+learn.microsoft.com/en-us/dotnet/*         dotnet
+martinfowler.com/*                         fowler
+blog.cloudflare.com/*                      cloudflare-blog

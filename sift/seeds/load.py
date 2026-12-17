@@ -11,8 +11,11 @@ from pathlib import Path
 import asyncpg
 import pyarrow.parquet as pq
 
-from sift.index.vectors import to_pg
+from sift.index.maintenance import rebuild_hnsw
+from sift.index.qdrant import PgVectorStore, VectorStore
+from sift.index.vectors import from_pg, to_pg
 from sift.pipeline.candidates import normalize_url
+from sift.pipeline.embed import DIM, MODEL_NAME
 from sift.seeds.packs import PAGES_FILE, PASSAGES_FILE, verify_pack
 
 log = logging.getLogger(__name__)
@@ -125,37 +128,64 @@ async def _copy_passages(conn: asyncpg.Connection, path: Path) -> None:
     await conn.execute("DROP TABLE passages_staging")
 
 
-async def rebuild_hnsw(pool: asyncpg.Pool) -> None:
-    """Drop and rebuild the HNSW index so a large bulk load doesn't insert into
-    a live index row by row. Tries a parallel build first; if the container's
-    shared memory is too small, falls back to a single-process build."""
-    async with pool.acquire() as conn:
-        await conn.execute("DROP INDEX IF EXISTS passages_embedding_idx")
-        for workers, mem in ((2, "512MB"), (0, "256MB")):
-            try:
-                await conn.execute(f"SET maintenance_work_mem = '{mem}'")
-                await conn.execute(f"SET max_parallel_maintenance_workers = {workers}")
-                await conn.execute(
-                    "CREATE INDEX passages_embedding_idx ON passages USING hnsw "
-                    "(embedding halfvec_cosine_ops)"
-                )
-                return
-            except asyncpg.PostgresError as e:
-                log.warning("HNSW build failed (workers=%s, mem=%s): %s", workers, mem, e)
-                await conn.execute("DROP INDEX IF EXISTS passages_embedding_idx")
-        raise RuntimeError("could not build the HNSW index")
+async def _sync_vector_store(conn: asyncpg.Connection, vector_store: VectorStore) -> None:
+    page_rows = await conn.fetch(
+        "SELECT p.id, p.source, p.published FROM pages p "
+        "JOIN seed_written_pages w ON w.url_norm = p.url_norm"
+    )
+    if not page_rows:
+        return
+    page_meta = {
+        int(r["id"]): (
+            r["source"],
+            r["published"].isoformat() if r["published"] else None,
+        )
+        for r in page_rows
+    }
+    await vector_store.delete_by_page_ids(list(page_meta))
+    cur = await conn.cursor(
+        "SELECT ps.id, ps.page_id, ps.embedding::text AS emb "
+        "FROM passages ps WHERE ps.page_id = ANY($1::bigint[]) ORDER BY ps.id",
+        list(page_meta),
+    )
+    while batch := await cur.fetch(_COPY_BATCH):
+        ids = [int(r["id"]) for r in batch]
+        vecs = [from_pg(r["emb"]) or [] for r in batch]
+        payloads = [
+            {
+                "page_id": int(r["page_id"]),
+                "source": page_meta[int(r["page_id"])][0],
+                "published": page_meta[int(r["page_id"])][1],
+            }
+            for r in batch
+        ]
+        await vector_store.upsert(ids, vecs, payloads=payloads)
 
 
-async def load_pack(pool: asyncpg.Pool, directory: Path, *, rebuild_index: bool = True) -> dict:
+async def load_pack(
+    pool: asyncpg.Pool,
+    directory: Path,
+    *,
+    rebuild_index: bool = True,
+    vector_store: VectorStore | None = None,
+) -> dict:
     directory = Path(directory)
     manifest = verify_pack(directory)
+    if manifest.model != MODEL_NAME or manifest.dim != DIM:
+        raise ValueError(
+            f"pack {manifest.name} uses {manifest.model} ({manifest.dim}-d), "
+            f"expected {MODEL_NAME} ({DIM}-d)"
+        )
 
+    external = vector_store is not None and not isinstance(vector_store, PgVectorStore)
     async with pool.acquire() as conn:
         async with conn.transaction():
             await _copy_pages(conn, directory / PAGES_FILE)
             await _copy_passages(conn, directory / PASSAGES_FILE)
+            if external:
+                await _sync_vector_store(conn, vector_store)
             await conn.execute("DROP TABLE IF EXISTS seed_written_pages")
-        if rebuild_index:
+        if rebuild_index and not external:
             await rebuild_hnsw(pool)
 
     log.info("loaded pack %s: %s passages", manifest.name, manifest.passage_count)

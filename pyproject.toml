@@ -20,6 +20,7 @@ dependencies = [
   "tiktoken>=0.7",
   "mcp<2",
   "pyarrow>=15.0",
+  "qdrant-client>=1.12",
 ]
 
 [project.scripts]
@@ -39,6 +40,12 @@ packages = ["sift"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+filterwarnings = [
+  # Qdrant's in-memory test mode ignores production-only settings (payload
+  # indexes, HNSW search params) and says so; harmless in tests only.
+  'ignore:Payload indexes have no effect in the local Qdrant:UserWarning',
+  'ignore:Local mode performs exact \(brute-force\) search:UserWarning',
+]
 
 [tool.ruff]
 line-length = 100

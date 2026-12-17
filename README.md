@@ -32,6 +32,21 @@ docker compose exec api sift index refresh --older-than-days 30   # re-crawl the
 
 It is polite: robots.txt is honoured on every fetch (a site that disallows crawlers is skipped; nodejs.org does), at one request per second per host. It reads HTML only, so a site that serves Markdown to crawlers (docs.docker.com) yields nothing. Embedding runs on one CPU thread at roughly 0.7 seconds per passage (measured on the worker container's 1-CPU limit), so a typical docs page takes 5 to 15 seconds and a long one up to a minute; a 150-page crawl takes the worker about half an hour. If you set `SIFT_MAX_PAGES` or `SIFT_PAGE_RETENTION_DAYS`, the worker evicts least-recently-used pages, so leave both at `0` for a curated corpus.
 
+## Import from Common Crawl
+
+Common Crawl is a free monthly copy of the web. Sift looks pages up in Common Crawl's own index files and downloads each page as one small HTTP range request, so nothing big is downloaded and the original sites are never contacted.
+
+```bash
+docker compose exec api sift crawl --commoncrawl "react.dev/*" --max-pages 50
+docker compose exec api sift crawl --cc-patterns sift/seeds/cc_devdocs.txt --max-pages 175
+docker compose exec api sift crawl --commoncrawl "docs.python.org/3/*" --dry-run --max-pages 10
+docker compose exec api sift crawl --commoncrawl "*.rust-lang.org" --cc-crawl CC-MAIN-2026-47
+```
+
+Patterns are URL prefixes ending in `/` or `/*`. Be precise (`docs.python.org/3/*`, not `docs.python.org/*`, which includes translations and old versions); use `*.domain` to match all subdomains. Sites move their docs, so check patterns with `--dry-run` before a large import.
+
+One monthly crawl covers a site only partly, so Sift merges the newest 3 crawls by default. Copies are weeks old (live search still covers freshness), and embedding is the bottleneck—you can speed it up with `--scale worker=N`. Sift keeps at most 6 range requests in flight and retries with backoff; imported text stays its owners' copyright, so keep it in your own index and don't redistribute it.
+
 ## Index-only search
 
 ```bash
@@ -55,6 +70,23 @@ curl -s localhost:8000/v1/find_similar -H 'content-type: application/json' \
 Give a `url` (or a passage of `text`) and get back the pages closest to it in meaning. The source becomes one vector, the centroid of its first passages' embeddings, and the index is searched by vector distance alone, with no keywords, returning the best passage per page and the cosine similarity as `score`. If fewer than `max_results` index pages are close enough, a live web search seeded with the source's title widens the answer, and its passages are scored against the same vector so the two kinds merge on one scale (`origin` says which is which). Every call also grows the index: the source and any live pages are queued for indexing.
 
 This is neural retrieval over *your* index, not over the web: recall is bounded by what you have crawled. Measured with `python eval/similar_eval.py` on 18 documentation and Wikipedia pages against an index of about 1,700 pages: 17 sources were readable (one page exceeded the 3 MB fetch limit), 93% of index-only results mentioned a term from the source's topic (a lenient check), and latency was 1.0 s at p95 index-only and 3.0 s with live widening. Most of those sources were already indexed, which is why the median is near zero; an unindexed page costs a fetch plus about 1.5 s of embedding the first time. `sift similar URL` and an MCP `find_similar` tool do the same from the CLI and from agents.
+
+## Scaling past pgvector: Qdrant (optional)
+
+Postgres stores every passage's vector and searches them with pgvector. That's right up to a few million passages. Past that, or when vector search slows down because its index no longer fits in Postgres's memory, move vector search to Qdrant. Postgres stays the source of truth for pages, text, keyword search and the job queue.
+
+```bash
+docker compose --profile qdrant up -d qdrant         # Qdrant on 127.0.0.1:6333
+echo "SIFT_VECTOR_STORE=qdrant" >> .env
+docker compose exec api sift index migrate-vectors --to qdrant --drop-pg-index
+docker compose up -d api worker                      # restart on Qdrant
+```
+
+`--drop-pg-index` frees Postgres's own vector index, and only runs after the migration is verified (`missing 0, stale 0`).
+
+If Qdrant goes down, Sift keeps working: local search falls back to keyword matches, `find_similar` widens with live search, and indexing jobs wait (they aren't failed) until Qdrant is back. `GET /v1/health` and `sift doctor` show its status. `sift index reconcile-vectors` checks (and fixes) that the two stores agree. `sift jobs failed` and `sift jobs retry` handle jobs that failed for other reasons.
+
+To go back: `sift index migrate-vectors --to pgvector`, set `SIFT_VECTOR_STORE=pgvector`, and restart `api` and `worker`.
 
 ## Development
 

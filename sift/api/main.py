@@ -15,6 +15,8 @@ from sift.api.ratelimit import RateLimiter
 from sift.api.routes import extract, search, similar, usage, verify
 from sift.config import Settings, get_settings
 from sift.index.db import create_pool, migrate
+from sift.index.maintenance import check_vector_setup
+from sift.index.qdrant import make_vector_store, start_vector_store
 from sift.index.search import LocalIndex
 from sift.pipeline.cache import PageCache, QueryCache
 from sift.pipeline.embed import FastEmbedder
@@ -140,6 +142,9 @@ async def default_lifespan(app: FastAPI):
     vertical_knn = VerticalKNN(embedder) if settings.vertical_knn else None
     if vertical_knn is not None:
         vertical_knn.warm()  # embeds the examples in the background
+    vector_store = make_vector_store(settings)
+    await start_vector_store(vector_store)  # never raises: Qdrant is optional
+    await check_vector_setup(pool, settings)
     all_providers = [*providers, *fallbacks, *vertical_providers.values()]
     app.state.engine = Engine(
         settings=settings,
@@ -151,7 +156,7 @@ async def default_lifespan(app: FastAPI):
             http, redis, timeout=settings.fetch_timeout, max_bytes=settings.fetch_max_bytes
         ),
         embedder=embedder,
-        index=LocalIndex(pool),
+        index=LocalIndex(pool, vector_store=vector_store),
         enqueue=enqueue,
         clean_executor=cleaners,
         page_cache=PageCache(redis, ttl=settings.url_cache_ttl),
@@ -178,6 +183,7 @@ async def default_lifespan(app: FastAPI):
     finally:
         cleaners.shutdown(wait=False, cancel_futures=True)
         embedder.close()
+        await vector_store.close()
         await http.aclose()
         await redis.aclose()
         await pool.close()

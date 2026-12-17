@@ -9,6 +9,8 @@ services:
       SIFT_DATABASE_URL: postgresql://sift:sift@postgres:5432/sift
       SIFT_REDIS_URL: redis://redis:6379/0
       SIFT_SEARXNG_URL: http://searxng:8080
+      SIFT_VECTOR_STORE: ${SIFT_VECTOR_STORE:-pgvector}
+      SIFT_QDRANT_URL: ${SIFT_QDRANT_URL:-http://qdrant:6333}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -25,6 +27,8 @@ services:
       SIFT_DATABASE_URL: postgresql://sift:sift@postgres:5432/sift
       SIFT_REDIS_URL: redis://redis:6379/0
       SIFT_SEARXNG_URL: http://searxng:8080
+      SIFT_VECTOR_STORE: ${SIFT_VECTOR_STORE:-pgvector}
+      SIFT_QDRANT_URL: ${SIFT_QDRANT_URL:-http://qdrant:6333}
     depends_on:
       postgres: { condition: service_healthy }
       api: { condition: service_started }
@@ -74,6 +78,15 @@ services:
     restart: unless-stopped
     deploy: { resources: { limits: { memory: 256m } } }
 
+  qdrant:
+    image: qdrant/qdrant:v1.20.4  # pinned: the version Sift was tested against
+    profiles: ["qdrant"]
+    ports: ["127.0.0.1:6333:6333"]  # this machine only: Qdrant has no auth here
+    volumes: [qdrantdata:/qdrant/storage]
+    restart: unless-stopped
+    deploy: { resources: { limits: { memory: 2g } } }
+
 volumes:
   pgdata:
   redisdata:
+  qdrantdata:

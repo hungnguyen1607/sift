@@ -3,6 +3,7 @@ import asyncio
 import fakeredis
 import pytest
 
+from sift.index.qdrant import VectorStoreUnavailable
 from sift.providers.base import Candidate, Provider, QuotaManager
 
 
@@ -138,3 +139,31 @@ def _fresh_settings():
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+class DownStore:
+    """A vector store that is always unreachable (an outage that never ends)."""
+
+    healthy = False
+    last_error = "ConnectError: down"
+
+    async def ensure_ready(self):
+        raise VectorStoreUnavailable("down")
+
+    async def check(self, timeout: float = 2.0) -> bool:  # noqa: ASYNC109
+        return False
+
+    async def upsert(self, ids, vectors, payloads=None):
+        raise VectorStoreUnavailable("down")
+
+    async def delete_by_page_ids(self, page_ids):
+        raise VectorStoreUnavailable("down")
+
+    async def delete_ids(self, ids):
+        raise VectorStoreUnavailable("down")
+
+    async def search(self, query_vec, limit):
+        raise VectorStoreUnavailable("down")
+
+    async def close(self):
+        pass

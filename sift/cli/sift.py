@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
@@ -60,18 +61,43 @@ def _parser() -> argparse.ArgumentParser:
     crawl.add_argument("urls", nargs="*", help="seed URLs (each crawled under its own path)")
     crawl.add_argument("--sitemap", help="crawl the pages a sitemap lists")
     crawl.add_argument("--collection", choices=["devdocs"], help="a curated set of docs sites")
-    crawl.add_argument("--scope", help="stay under this URL prefix (default: the seed itself)")
+    crawl.add_argument(
+        "--scope", help="stay under this URL prefix (default: the seed itself) (live crawls only)"
+    )
     crawl.add_argument(
         "--max-pages",
         type=int,
         default=200,
-        help="pages to queue (per seed URL; per source for a collection)",
+        help="pages to queue (per seed URL or Common Crawl pattern; per source for a collection)",
     )
-    crawl.add_argument("--delay", type=float, help="seconds between requests to one host")
+    crawl.add_argument(
+        "--delay", type=float, help="seconds between requests to one host (live crawls only)"
+    )
     crawl.add_argument("--source", help="label stored with the pages (default: the site's host)")
-    crawl.add_argument("--no-follow", action="store_true", help="fetch only the given URLs")
+    crawl.add_argument(
+        "--no-follow", action="store_true", help="fetch only the given URLs (live crawls only)"
+    )
     crawl.add_argument("--min-words", type=int, help="drop pages shorter than this")
     crawl.add_argument("--dry-run", action="store_true", help="crawl and report, queue nothing")
+
+    cc = crawl.add_argument_group("Common Crawl (import instead of crawling live)")
+    cc.add_argument(
+        "--commoncrawl",
+        nargs="+",
+        metavar="PATTERN",
+        help='URL prefixes such as "react.dev/*" "docs.python.org/3/*" "*.rust-lang.org" '
+        "(end paths with / or /*)",
+    )
+    cc.add_argument("--cc-patterns", metavar="FILE", help="file with one PATTERN [LABEL] per line")
+    cc.add_argument("--cc-crawls", type=int, default=3, help="merge the newest N monthly crawls")
+    cc.add_argument(
+        "--cc-crawl",
+        action="append",
+        metavar="ID",
+        help="use this crawl instead (e.g. CC-MAIN-2026-47); repeatable, newest first",
+    )
+    cc.add_argument("--cc-lang", default="eng", help='keep pages in this language ("" for any)')
+    cc.add_argument("--cc-concurrency", type=int, default=6, help="record fetches in flight")
 
     index = sub.add_parser("index", help="maintain the local index")
     index_sub = index.add_subparsers(dest="action", required=True)
@@ -84,6 +110,28 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="delete pages that no longer fetch cleanly (a transient failure looks the same)",
     )
+    mig = index_sub.add_parser("migrate-vectors", help="backfill passage vectors to a vector store")
+    mig.add_argument(
+        "--to", required=True, choices=["qdrant", "pgvector"], help="target vector store"
+    )
+    mig.add_argument(
+        "--drop-pg-index",
+        action="store_true",
+        help="with --to qdrant: drop Postgres's vector index after a verified migration",
+    )
+    mig.add_argument("--batch-size", type=int, default=10_000, help="rows per upsert batch")
+    rec = index_sub.add_parser(
+        "reconcile-vectors", help="check (and fix) that the vector store matches Postgres"
+    )
+    rec.add_argument("--dry-run", action="store_true", help="report differences, change nothing")
+
+    jobs = sub.add_parser("jobs", help="inspect and retry background jobs")
+    jobs_sub = jobs.add_subparsers(dest="action", required=True)
+    jfailed = jobs_sub.add_parser("failed", help="list jobs that failed for good")
+    jfailed.add_argument("--limit", type=int, default=20)
+    jretry = jobs_sub.add_parser("retry", help="requeue failed jobs")
+    jretry.add_argument("--kind", help="only this job kind (e.g. index_page)")
+    jretry.add_argument("--dry-run", action="store_true", help="count them, requeue nothing")
 
     sub.add_parser("stats")
 
@@ -126,9 +174,14 @@ async def _seed_status(pool) -> None:
 
 
 async def _seed_load(pool, pack: str, directory: str) -> None:
+    from sift.index.qdrant import make_vector_store
     from sift.seeds.load import load_pack
 
-    result = await load_pack(pool, directory)
+    vector_store = make_vector_store(get_settings())
+    try:
+        result = await load_pack(pool, directory, vector_store=vector_store)
+    finally:
+        await vector_store.close()
     await pool.execute(
         "INSERT INTO seed_packs (name, version, passage_count) VALUES ($1, 1, $2) "
         "ON CONFLICT (name) DO UPDATE SET version = 1, passage_count = EXCLUDED.passage_count, "
@@ -174,11 +227,35 @@ def _show(report: CrawlReport) -> None:
     print(f"  {report.line()}", flush=True)
 
 
-async def _crawl(pool, args: argparse.Namespace) -> None:
-    settings = get_settings()
+async def _run_job(
+    crawler, seeds, *, header, scope, source, follow, args, enqueue, min_words
+) -> int:
+    """One crawl_into_index run with progress and Ctrl-C reporting; returns pages queued."""
+    print(header, flush=True)
+    report = CrawlReport()
+    try:
+        await crawl_into_index(
+            crawler,
+            seeds,
+            enqueue=enqueue,
+            scope=scope,
+            source=source,
+            max_pages=args.max_pages,
+            min_words=min_words,
+            follow_links=follow,
+            dry_run=args.dry_run,
+            progress=_show,
+            report=report,
+        )
+    except asyncio.CancelledError:  # Ctrl-C: keep what was queued, show the counts
+        print(f"interrupted: {report.line()}")
+        raise
+    _show(report)
+    return report.queued
+
+
+async def _crawl_live(args: argparse.Namespace, settings, enqueue, min_words: int) -> int:
     delay = settings.crawl_delay if args.delay is None else args.delay
-    min_words = settings.crawl_min_words if args.min_words is None else args.min_words
-    enqueue = _enqueue_to(pool)
     cap = FETCH_PER_ACCEPTED * args.max_pages
     queued = 0
 
@@ -202,28 +279,83 @@ async def _crawl(pool, args: argparse.Namespace) -> None:
             if not seeds:
                 print(f"{source}: nothing to crawl")
                 continue
-            print(f"crawling {source}: {scope}", flush=True)
-            crawler = Crawler(fetcher, delay=delay, max_pages=cap)
-            report = CrawlReport()
-            try:
-                await crawl_into_index(
-                    crawler,
-                    seeds,
-                    enqueue=enqueue,
-                    scope=scope,
-                    source=source,
-                    max_pages=args.max_pages,
-                    min_words=min_words,
-                    follow_links=follow,
-                    dry_run=args.dry_run,
-                    progress=_show,
-                    report=report,
-                )
-            except asyncio.CancelledError:  # Ctrl-C: keep what was queued, show the counts
-                print(f"interrupted: {report.line()}")
-                raise
-            _show(report)
-            queued += report.queued
+            queued += await _run_job(
+                Crawler(fetcher, delay=delay, max_pages=cap),
+                seeds,
+                header=f"crawling {source}: {scope}",
+                scope=scope,
+                source=source,
+                follow=follow,
+                args=args,
+                enqueue=enqueue,
+                min_words=min_words,
+            )
+    return queued
+
+
+async def _crawl_commoncrawl(args: argparse.Namespace, settings, enqueue, min_words: int) -> int:
+    from sift.seeds.commoncrawl import (
+        CommonCrawlError,
+        CommonCrawlSource,
+        pattern_source,
+        read_patterns,
+        recent_crawls,
+    )
+
+    if args.cc_patterns:
+        try:
+            jobs = read_patterns(Path(args.cc_patterns))
+        except (OSError, ValueError) as e:
+            sys.exit(f"could not read {args.cc_patterns}: {e}")
+    else:
+        jobs = [(p, None) for p in args.commoncrawl]
+
+    async with httpx.AsyncClient(
+        headers={"User-Agent": settings.user_agent},
+        timeout=httpx.Timeout(30.0, connect=10.0),
+        limits=httpx.Limits(max_connections=args.cc_concurrency + 2),
+    ) as client:
+        try:
+            crawls = args.cc_crawl or await recent_crawls(client, args.cc_crawls)
+        except CommonCrawlError as e:
+            sys.exit(f"could not reach Common Crawl: {e}")
+        print(f"common crawl: {', '.join(crawls)}", flush=True)
+        source = CommonCrawlSource(
+            client,
+            crawls=crawls,
+            max_pages=FETCH_PER_ACCEPTED * args.max_pages,
+            concurrency=args.cc_concurrency,
+            lang=args.cc_lang or None,
+        )
+        queued = 0
+        for pattern, label in jobs:
+            name = label or args.source or pattern_source(pattern)
+            queued += await _run_job(
+                source,
+                [pattern],
+                header=f"importing {name}: {pattern}",
+                scope=None,
+                source=name,
+                follow=False,
+                args=args,
+                enqueue=enqueue,
+                min_words=min_words,
+            )
+        if source.stats:
+            print(
+                "skipped records: " + ", ".join(f"{k} {v}" for k, v in source.stats.most_common())
+            )
+    return queued
+
+
+async def _crawl(pool, args: argparse.Namespace) -> None:
+    settings = get_settings()
+    min_words = settings.crawl_min_words if args.min_words is None else args.min_words
+    enqueue = _enqueue_to(pool)
+    if args.commoncrawl or args.cc_patterns:
+        queued = await _crawl_commoncrawl(args, settings, enqueue, min_words)
+    else:
+        queued = await _crawl_live(args, settings, enqueue, min_words)
 
     if args.dry_run:
         print(f"dry run: {queued} pages would be queued")
@@ -232,23 +364,127 @@ async def _crawl(pool, args: argparse.Namespace) -> None:
 
 
 async def _index_refresh(pool, args: argparse.Namespace) -> None:
+    from sift.index.qdrant import VectorStoreUnavailable, make_vector_store
+
     settings = get_settings()
     delay = settings.crawl_delay if args.delay is None else args.delay
-    async with crawl_client(settings) as fetcher:
-        report = await refresh_index(
-            pool,
-            Crawler(fetcher, delay=delay, max_pages=args.limit),
-            enqueue=_enqueue_to(pool),
-            older_than_days=args.older_than_days,
-            limit=args.limit,
-            min_words=settings.crawl_min_words,
-            prune=args.prune,
-            progress=_show,
-        )
+    vector_store = make_vector_store(settings)
+    try:
+        async with crawl_client(settings) as fetcher:
+            report = await refresh_index(
+                pool,
+                Crawler(fetcher, delay=delay, max_pages=args.limit),
+                enqueue=_enqueue_to(pool),
+                older_than_days=args.older_than_days,
+                limit=args.limit,
+                min_words=settings.crawl_min_words,
+                prune=args.prune,
+                progress=_show,
+                vector_store=vector_store,
+            )
+    except VectorStoreUnavailable as e:
+        sys.exit(f"prune postponed, nothing deleted: vector store unavailable ({e})")
+    finally:
+        await vector_store.close()
     print(report.line())
     if report.gone:
         note = "and were deleted" if args.prune else "(re-run with --prune to delete them)"
         print(f"{report.gone} pages no longer fetch cleanly {note}")
+
+
+async def _index_migrate_vectors(pool, args: argparse.Namespace) -> None:
+    from sift.index.maintenance import (
+        drop_pg_vector_index,
+        pg_vector_index_exists,
+        pg_vector_index_size,
+        rebuild_hnsw,
+        size_text,
+    )
+    from sift.index.qdrant import VectorStoreUnavailable, qdrant_store
+    from sift.index.reconcile import reconcile_vectors, upsert_from_postgres
+
+    if args.to == "pgvector":
+        print("rebuilding Postgres's vector index (can take a while)...", flush=True)
+        await rebuild_hnsw(pool)
+        print("done: rebuilt it; set SIFT_VECTOR_STORE=pgvector and restart api and worker")
+        return
+
+    store = qdrant_store(get_settings())
+    total = 0
+    try:
+        await store.ensure_ready()
+        async with pool.acquire() as conn, conn.transaction():
+            cur = await conn.cursor("SELECT id FROM passages ORDER BY id")
+            while batch := await cur.fetch(args.batch_size):
+                total += await upsert_from_postgres(pool, store, [int(r["id"]) for r in batch])
+                print(f"  migrated {total} vectors", flush=True)
+        cleaned = await reconcile_vectors(pool, store, fix=True)
+        print(f"removed {cleaned.stale} stale vectors")
+        verified = await reconcile_vectors(pool, store, fix=False)
+    except VectorStoreUnavailable as e:
+        sys.exit(f"vector store unavailable: {e}")
+    finally:
+        await store.close()
+    print(f"done: migrated {total} vectors to qdrant; verified: {verified.line()}")
+    if not verified.in_sync:
+        sys.exit(1)
+    if args.drop_pg_index:
+        async with pool.acquire() as conn:
+            exists = await pg_vector_index_exists(conn)
+            size = await pg_vector_index_size(conn) if exists else 0
+        if exists:
+            await drop_pg_vector_index(pool)
+            print(
+                f"dropped Postgres's vector index (freed {size_text(size)}); "
+                "undo with: sift index migrate-vectors --to pgvector"
+            )
+        else:
+            print("Postgres's vector index was already dropped")
+
+
+async def _index_reconcile(pool, args: argparse.Namespace) -> None:
+    from sift.index.qdrant import VectorStoreUnavailable, qdrant_store
+    from sift.index.reconcile import reconcile_vectors
+
+    store = qdrant_store(get_settings())
+    try:
+        report = await reconcile_vectors(pool, store, fix=not args.dry_run)
+    except VectorStoreUnavailable as e:
+        sys.exit(f"vector store unavailable: {e}")
+    finally:
+        await store.close()
+    print(report.line())
+    if args.dry_run and not report.in_sync:
+        sys.exit(1)
+
+
+async def _jobs_failed(pool, limit: int) -> None:
+    rows = await pool.fetch(
+        "SELECT id, kind, payload->>'url' AS url, left(last_error, 100) AS error "
+        "FROM jobs WHERE status = 'failed' ORDER BY id DESC LIMIT $1",
+        limit,
+    )
+    if not rows:
+        print("no failed jobs")
+        return
+    for r in rows:
+        print(f"{r['id']:>8}  {r['kind']:<12} {r['url'] or '-'}")
+        print(f"          {r['error'] or ''}")
+
+
+async def _jobs_retry(pool, kind: str | None, dry_run: bool) -> None:
+    where = "status = 'failed'" + (" AND kind = $1" if kind else "")
+    params = [kind] if kind else []
+    if dry_run:
+        n = await pool.fetchval(f"SELECT count(*) FROM jobs WHERE {where}", *params)
+        print(f"{n} failed jobs would be requeued")
+        return
+    rows = await pool.fetch(
+        "UPDATE jobs SET status = 'queued', attempts = 0, run_after = now(), "
+        f"last_error = NULL, updated_at = now() WHERE {where} RETURNING id",
+        *params,
+    )
+    print(f"requeued {len(rows)} jobs")
 
 
 async def _stats(pool, redis) -> None:
@@ -256,6 +492,7 @@ async def _stats(pool, redis) -> None:
     passages = await pool.fetchval("SELECT count(*) FROM passages")
     queued = await pool.fetchval("SELECT count(*) FROM jobs WHERE status = 'queued'")
     running = await pool.fetchval("SELECT count(*) FROM jobs WHERE status = 'running'")
+    failed = await pool.fetchval("SELECT count(*) FROM jobs WHERE status = 'failed'")
     lag = await pool.fetchval(
         "SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0)::int "
         "FROM jobs WHERE status = 'queued'"
@@ -264,7 +501,14 @@ async def _stats(pool, redis) -> None:
     misses = int(await redis.get("sift:cache:misses") or 0)
     print(f"pages:     {pages}")
     print(f"passages:  {passages}")
-    print(f"queue:     {queued} queued, {running} running, oldest {lag}s")
+    print(f"queue:     {queued} queued, {running} running, {failed} failed, oldest {lag}s")
+    if failed:
+        top = await pool.fetchrow(
+            "SELECT left(last_error, 80) AS error, count(*) AS n FROM jobs "
+            "WHERE status = 'failed' GROUP BY 1 ORDER BY 2 DESC LIMIT 1"
+        )
+        print(f"           most common failure ({top['n']}x): {top['error']}")
+        print('           list them with "sift jobs failed"; requeue with "sift jobs retry"')
     total = hits + misses
     rate = f"{100 * hits / total:.1f}%" if total else "n/a"
     print(f"cache:     {hits} hits / {misses} misses ({rate})")
@@ -390,6 +634,22 @@ async def _doctor(pool, redis, http) -> None:
     else:
         check("searxng", False, "not configured (set SIFT_SEARXNG_URL)")
 
+    from sift.index.qdrant import make_vector_store
+
+    store = make_vector_store(settings)
+    try:
+        reachable = await store.check(timeout=3.0)
+    finally:
+        await store.close()
+    if settings.vector_store == "qdrant":
+        check(
+            "vector store",
+            reachable,
+            f"qdrant at {settings.qdrant_url}" + ("" if reachable else f": {store.last_error}"),
+        )
+    else:
+        check("vector store", True, "pgvector (inside Postgres)")
+
     pages = await pool.fetchval("SELECT count(*) FROM pages")
     passages = await pool.fetchval("SELECT count(*) FROM passages")
     check(
@@ -437,6 +697,15 @@ async def _dispatch(args: argparse.Namespace) -> None:
         elif args.command == "index":
             if args.action == "refresh":
                 await _index_refresh(pool, args)
+            elif args.action == "migrate-vectors":
+                await _index_migrate_vectors(pool, args)
+            elif args.action == "reconcile-vectors":
+                await _index_reconcile(pool, args)
+        elif args.command == "jobs":
+            if args.action == "failed":
+                await _jobs_failed(pool, args.limit)
+            elif args.action == "retry":
+                await _jobs_retry(pool, args.kind, args.dry_run)
         elif args.command == "stats":
             from redis.asyncio import Redis
 
@@ -461,8 +730,13 @@ async def _dispatch(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.command == "crawl" and sum(map(bool, (args.urls, args.sitemap, args.collection))) != 1:
-        parser.error("crawl needs exactly one of: seed URLs, --sitemap, --collection")
+    if args.command == "crawl":  # only `crawl` has these options
+        inputs = (args.urls, args.sitemap, args.collection, args.commoncrawl, args.cc_patterns)
+        if sum(map(bool, inputs)) != 1:
+            parser.error(
+                "crawl needs exactly one of: seed URLs, --sitemap, --collection, "
+                "--commoncrawl, --cc-patterns"
+            )
     try:
         asyncio.run(_dispatch(args))
     except KeyboardInterrupt:

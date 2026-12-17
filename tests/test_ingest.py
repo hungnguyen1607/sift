@@ -206,6 +206,44 @@ def test_cli_crawl_parses_collection_and_sitemap():
     assert p.parse_args(["crawl", "--sitemap", "https://a.dev/s.xml"]).sitemap
 
 
+def test_cli_crawl_parses_commoncrawl():
+    from sift.cli.sift import _parser
+
+    a = _parser().parse_args(
+        ["crawl", "--commoncrawl", "react.dev/*", "go.dev/doc/*", "--max-pages", "5"]
+    )
+    assert a.commoncrawl == ["react.dev/*", "go.dev/doc/*"] and a.urls == []
+    assert (a.cc_crawls, a.cc_lang, a.cc_concurrency, a.cc_crawl, a.max_pages) == (
+        3,
+        "eng",
+        6,
+        None,
+        5,
+    )
+
+
+def test_cli_crawl_parses_cc_options():
+    from sift.cli.sift import _parser
+
+    a = _parser().parse_args(
+        [
+            "crawl",
+            "--cc-patterns",
+            "f.txt",
+            "--cc-crawl",
+            "CC-MAIN-2026-47",
+            "--cc-crawl",
+            "CC-MAIN-2026-43",
+            "--cc-lang",
+            "",
+            "--cc-concurrency",
+            "2",
+        ]
+    )
+    assert a.cc_patterns == "f.txt" and a.cc_crawl == ["CC-MAIN-2026-47", "CC-MAIN-2026-43"]
+    assert (a.cc_lang, a.cc_concurrency) == ("", 2)
+
+
 def test_cli_index_refresh_parses_options():
     from sift.cli.sift import _parser
 
@@ -219,6 +257,8 @@ def test_cli_index_refresh_parses_options():
         ["crawl"],  # no input
         ["crawl", "https://a.dev/", "--sitemap", "https://a.dev/s.xml"],  # two inputs
         ["crawl", "https://a.dev/", "--collection", "devdocs"],
+        ["crawl", "https://a.dev/", "--commoncrawl", "react.dev/*"],
+        ["crawl", "--commoncrawl", "a/*", "--cc-patterns", "f"],
     ],
 )
 def test_cli_crawl_needs_exactly_one_input(argv):
@@ -227,6 +267,34 @@ def test_cli_crawl_needs_exactly_one_input(argv):
     with pytest.raises(SystemExit) as exc:
         main(argv)
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["search", "q"],
+        ["similar", "https://a.dev/x"],
+        ["stats"],
+        ["doctor"],
+        ["seed", "list"],
+        ["keys", "list"],
+        ["index", "refresh"],
+        ["jobs", "failed"],
+        ["jobs", "retry", "--dry-run"],
+    ],
+)
+def test_cli_non_crawl_commands_reach_dispatch(argv, monkeypatch):
+    """The crawl-only input check must not touch crawl options for other commands."""
+    import sift.cli.sift as cli
+
+    seen = []
+
+    async def fake_dispatch(args):
+        seen.append(args.command)
+
+    monkeypatch.setattr(cli, "_dispatch", fake_dispatch)
+    cli.main(argv)
+    assert seen == [argv[0]]
 
 
 def test_cli_search_parses_index_only():
@@ -241,3 +309,26 @@ def test_cli_similar_parses_options():
 
     args = _parser().parse_args(["similar", "https://a.dev/x", "--no-live", "--max-results", "3"])
     assert (args.url, args.no_live, args.max_results) == ("https://a.dev/x", True, 3)
+
+
+def test_cli_jobs_parses():
+    from sift.cli.sift import _parser
+
+    a = _parser().parse_args(["jobs", "retry", "--kind", "index_page", "--dry-run"])
+    assert (a.command, a.action, a.kind, a.dry_run) == ("jobs", "retry", "index_page", True)
+    assert _parser().parse_args(["jobs", "failed"]).limit == 20
+
+
+def test_cli_reconcile_vectors_parses():
+    from sift.cli.sift import _parser
+
+    a = _parser().parse_args(["index", "reconcile-vectors", "--dry-run"])
+    assert (a.command, a.action, a.dry_run) == ("index", "reconcile-vectors", True)
+
+
+def test_env_example_documents_vector_store():
+    from pathlib import Path
+
+    text = (Path(__file__).parent.parent / ".env.example").read_text()
+    for key in ("SIFT_VECTOR_STORE", "SIFT_QDRANT_URL", "SIFT_QDRANT_TIMEOUT"):
+        assert key in text

@@ -70,6 +70,30 @@ def same_origin(url: str, scope: str) -> bool:
     return u.path.startswith(s.path.rstrip("/"))
 
 
+async def clean_to_page(
+    html: str, url: str, *, in_thread: bool = True, executor=None
+) -> Page | None:
+    """Clean HTML with the live pipeline into a Page (source "seed"), or None
+    when there's no main content. ``in_thread`` keeps lxml off the event loop;
+    an ``executor`` (e.g. ``ProcessPoolExecutor``) overrides ``in_thread``."""
+    if executor is not None:
+        data = await asyncio.get_running_loop().run_in_executor(executor, clean_html, html, url)
+    elif in_thread:
+        data = await asyncio.to_thread(clean_html, html, url)
+    else:
+        data = clean_html(html, url)
+    if data is None or not data["text"].strip():
+        return None
+    return Page(
+        url=url,
+        title=data["title"] or url,
+        text=data["text"],
+        source="seed",
+        published=parse_ts(data["published"]),
+        updated=parse_ts(data["updated"]),
+    )
+
+
 class Crawler:
     def __init__(
         self,
@@ -93,20 +117,7 @@ class Crawler:
         self._last[host] = time.monotonic()
 
     async def _clean(self, html: str, url: str) -> Page | None:
-        if self.clean_in_thread:
-            data = await asyncio.to_thread(clean_html, html, url)
-        else:
-            data = clean_html(html, url)
-        if data is None or not data["text"].strip():
-            return None
-        return Page(
-            url=url,
-            title=data["title"] or url,
-            text=data["text"],
-            source="seed",
-            published=parse_ts(data["published"]),
-            updated=parse_ts(data["updated"]),
-        )
+        return await clean_to_page(html, url, in_thread=self.clean_in_thread)
 
     async def crawl(
         self, seeds: list[str], *, scope: str | None = None, follow_links: bool = True

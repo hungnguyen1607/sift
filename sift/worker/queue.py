@@ -69,6 +69,25 @@ async def fail(conn: asyncpg.Connection, job: Job, error: str) -> None:
     )
 
 
+DEFER_S = 60.0
+
+
+async def defer(conn: asyncpg.Connection, job: Job, error: str, delay_s: float = DEFER_S) -> None:
+    """Put a job back for later **without** counting the attempt: for outages
+    of a dependency (the vector store), not for errors in the job itself."""
+    await conn.execute(
+        """
+        UPDATE jobs SET status = 'queued', attempts = greatest(attempts - 1, 0),
+               last_error = $2, updated_at = now(),
+               run_after = now() + make_interval(secs => $3)
+        WHERE id = $1
+        """,
+        job.id,
+        error[:2000],
+        delay_s,
+    )
+
+
 async def maintain(conn: asyncpg.Connection) -> None:
     """Requeue jobs stuck in 'running' (worker died) and drop old finished ones."""
     await conn.execute(

@@ -7,3 +7,8 @@ __pycache__/
 .README.previous.md
 .coverage
 htmlcov/
+
+# Local planning docs (not published)
+/plan.md
+/roadmap.md
+/bugfix-plan.md

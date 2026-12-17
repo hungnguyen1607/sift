@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 
 import asyncpg
 
+from sift.index.qdrant import PgVectorStore, VectorStore
 from sift.index.writer import content_hash
 from sift.pipeline.candidates import normalize_url
 from sift.pipeline.fetch import Fetcher
@@ -125,6 +126,7 @@ async def refresh_index(
     min_words: int,
     prune: bool = False,
     progress: Callable[[CrawlReport], None] | None = None,
+    vector_store: VectorStore | None = None,
 ) -> CrawlReport:
     """Re-fetch the stalest pages, most-used first. The worker re-embeds only
     pages whose text changed (``unchanged()`` just bumps ``fetched_at``). A page
@@ -162,5 +164,12 @@ async def refresh_index(
     gone = [norm for norm in sources if norm not in refreshed]
     report.gone = len(gone)
     if prune and gone:
-        await pool.execute("DELETE FROM pages WHERE url_norm = ANY($1::text[])", gone)
+        # Postgres and the vector store change in one transaction: if the store
+        # is down, nothing is deleted (VectorStoreUnavailable propagates).
+        async with pool.acquire() as conn, conn.transaction():
+            deleted = await conn.fetch(
+                "DELETE FROM pages WHERE url_norm = ANY($1::text[]) RETURNING id", gone
+            )
+            if deleted and vector_store is not None and not isinstance(vector_store, PgVectorStore):
+                await vector_store.delete_by_page_ids([int(r["id"]) for r in deleted])
     return report

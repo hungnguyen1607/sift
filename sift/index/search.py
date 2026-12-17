@@ -7,6 +7,7 @@ from collections.abc import Iterable
 
 import asyncpg
 
+from sift.index.qdrant import PgVectorStore, VectorStore, VectorStoreUnavailable
 from sift.index.vectors import from_pg, to_pg
 from sift.pipeline.candidates import normalize_url
 from sift.pipeline.models import Page, Passage, SimilarHit
@@ -74,6 +75,20 @@ FROM pages pg JOIN passages ps ON ps.page_id = pg.id
 WHERE pg.url_norm = ANY($1::text[])
 ORDER BY pg.id, ps.ord
 """
+_FTS_IDS_SQL = """
+SELECT p.id
+FROM passages p, websearch_to_tsquery('english', $1) AS q
+WHERE p.tsv @@ q
+ORDER BY ts_rank_cd(p.tsv, q) DESC
+LIMIT $2
+"""
+_BY_IDS_SQL = """
+SELECT ps.id, ps.content, ps.char_start, ps.char_end, ps.heading, ps.embedding::text AS emb,
+       pg.url, pg.url_norm, pg.title, pg.source, pg.published, pg.updated
+FROM passages ps
+JOIN pages pg ON pg.id = ps.page_id
+WHERE ps.id = ANY($1::bigint[])
+"""
 
 
 # pgvector's HNSW scan returns at most `hnsw.ef_search` rows (default 40), so a
@@ -90,18 +105,22 @@ async def _widen_hnsw_scan(conn: asyncpg.Connection, limit: int) -> None:
 
 
 class LocalIndex:
-    def __init__(self, pool: asyncpg.Pool):
+    def __init__(self, pool: asyncpg.Pool, vector_store: VectorStore | None = None):
         self.pool = pool
+        self.vector_store = vector_store or PgVectorStore()
 
     async def search(
         self, query: str, query_vec: list[float] | None, limit: int = 30
     ) -> list[Passage]:
-        async with self.pool.acquire() as conn, conn.transaction():
-            if query_vec is None:
+        if query_vec is None:
+            async with self.pool.acquire() as conn, conn.transaction():
                 rows = await conn.fetch(_FTS_ONLY_SQL, query, limit)
-            else:
+        elif isinstance(self.vector_store, PgVectorStore):
+            async with self.pool.acquire() as conn, conn.transaction():
                 await _widen_hnsw_scan(conn, limit)
                 rows = await conn.fetch(_HYBRID_SQL, query, to_pg(query_vec), limit)
+        else:
+            rows = await self._hybrid_external(query, query_vec, limit)
         pages: dict[str, Page] = {}
         out = []
         for r in rows:
@@ -111,6 +130,32 @@ class LocalIndex:
             out.append(_passage(page, r))
         return out
 
+    async def _hybrid_external(self, query: str, query_vec: list[float], limit: int) -> list:
+        async with self.pool.acquire() as conn:
+            fts_rows = await conn.fetch(_FTS_IDS_SQL, query, limit)
+        try:
+            vec_hits = await self.vector_store.search(query_vec, limit)
+        except VectorStoreUnavailable:
+            # Keyword results alone, ranked by the same RRF over one list. The
+            # store logs the outage once (QdrantStore._mark), not per query.
+            vec_hits = []
+
+        scores: dict[int, float] = {}
+        for rank, r in enumerate(fts_rows, start=1):
+            pid = int(r["id"])
+            scores[pid] = scores.get(pid, 0.0) + 1.0 / (60 + rank)
+        for rank, h in enumerate(vec_hits, start=1):
+            scores[h.id] = scores.get(h.id, 0.0) + 1.0 / (60 + rank)
+
+        if not scores:
+            return []
+        ranked_ids = [
+            pid for pid, _ in sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+        ]
+        async with self.pool.acquire() as conn:
+            by_id = {int(r["id"]): r for r in await conn.fetch(_BY_IDS_SQL, ranked_ids)}
+        return [by_id[pid] for pid in ranked_ids if pid in by_id]
+
     async def similar(
         self, vec: list[float], limit: int, exclude_urls: Iterable[str] = ()
     ) -> list[SimilarHit]:
@@ -119,17 +164,32 @@ class LocalIndex:
         you want. Excluded URLs are dropped after the scan (filtering inside it
         would keep the planner from using the HNSW index)."""
         excluded = {normalize_url(u) for u in exclude_urls}
-        async with self.pool.acquire() as conn, conn.transaction():
-            await _widen_hnsw_scan(conn, limit)
-            rows = await conn.fetch(_SIMILAR_SQL, to_pg(vec), limit)
+        if isinstance(self.vector_store, PgVectorStore):
+            async with self.pool.acquire() as conn, conn.transaction():
+                await _widen_hnsw_scan(conn, limit)
+                rows = await conn.fetch(_SIMILAR_SQL, to_pg(vec), limit)
+            sim_pairs = [(r, float(r["sim"])) for r in rows]
+        else:
+            try:
+                hits = await self.vector_store.search(vec, limit)
+            except VectorStoreUnavailable:
+                return []  # no keyword equivalent; find_similar widens with live search
+            if not hits:
+                return []
+            async with self.pool.acquire() as conn:
+                by_id = {
+                    int(r["id"]): r for r in await conn.fetch(_BY_IDS_SQL, [h.id for h in hits])
+                }
+            sim_pairs = [(by_id[h.id], h.score) for h in hits if h.id in by_id]
+
         out: list[SimilarHit] = []
         seen: set[str] = set()
-        for r in rows:  # nearest first, so the first row seen per page is its best
+        for r, sim in sim_pairs:  # nearest first, so the first row seen per page is its best
             key = r["url_norm"]
             if key in excluded or key in seen:
                 continue
             seen.add(key)
-            out.append(SimilarHit(_passage(_page(r), r), float(r["sim"])))
+            out.append(SimilarHit(_passage(_page(r), r), sim))
         return out
 
     async def touch(self, urls: list[str]) -> None:

@@ -68,6 +68,12 @@ class Settings(BaseSettings):
     max_pages: int = 0
     page_retention_days: int = 0
 
+    # Vector store backend ("pgvector" default; "qdrant" offloads kNN to Qdrant
+    # while keeping Postgres as the source of truth for pages, passages, and FTS).
+    vector_store: str = "pgvector"
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_timeout: float = 5.0  # seconds per Qdrant request
+
     # Index-only / index-first. An `index_only` request searches this many local
     # passages (more than the usual 30: no live candidates add to them).
     index_only_candidates: int = 60

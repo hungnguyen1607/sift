@@ -23,7 +23,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from sift.pipeline.chunk import Span, chunk
+from sift.pipeline.chunk import chunk
 from sift.pipeline.embed import DIM, MODEL_NAME, embedding_input
 from sift.pipeline.models import Page
 
@@ -33,6 +33,7 @@ MANIFEST_FILE = "manifest.json"
 
 DEFAULT_MAX_PASSAGES_PER_PAGE = 80
 EMBED_BATCH = 256
+_ROW_GROUP = 10_000
 
 
 @dataclass(slots=True)
@@ -92,6 +93,74 @@ def _embedding_bytes(vec: list[float]) -> bytes:
     return np.asarray(vec, dtype=np.float16).tobytes()
 
 
+def _pages_schema() -> pa.Schema:
+    return pa.schema(
+        [
+            ("url", pa.string()),
+            ("title", pa.string()),
+            ("text", pa.string()),
+            ("source", pa.string()),
+            ("published", pa.timestamp("us", tz="UTC")),
+            ("updated", pa.timestamp("us", tz="UTC")),
+        ]
+    )
+
+
+def _passages_schema(dim: int) -> pa.Schema:
+    return pa.schema(
+        [
+            ("page_url", pa.string()),
+            ("ord", pa.int64()),
+            ("content", pa.string()),
+            ("char_start", pa.int64()),
+            ("char_end", pa.int64()),
+            ("heading", pa.string()),
+            ("embedding", pa.binary(dim * 2)),
+        ]
+    )
+
+
+def _flush_pages(writer: pq.ParquetWriter, buf: list[Page], schema: pa.Schema) -> None:
+    if not buf:
+        return
+    table = pa.table(
+        {
+            "url": [p.url for p in buf],
+            "title": [p.title for p in buf],
+            "text": [p.text for p in buf],
+            "source": [p.source for p in buf],
+            "published": [p.published for p in buf],
+            "updated": [p.updated for p in buf],
+        },
+        schema=schema,
+    )
+    writer.write_table(table)
+    buf.clear()
+
+
+def _flush_passages(
+    writer: pq.ParquetWriter,
+    buf: list[tuple[str, int, str, int, int, str | None, bytes]],
+    schema: pa.Schema,
+) -> None:
+    if not buf:
+        return
+    table = pa.table(
+        {
+            "page_url": [r[0] for r in buf],
+            "ord": [r[1] for r in buf],
+            "content": [r[2] for r in buf],
+            "char_start": [r[3] for r in buf],
+            "char_end": [r[4] for r in buf],
+            "heading": [r[5] for r in buf],
+            "embedding": pa.array([r[6] for r in buf], type=schema.field("embedding").type),
+        },
+        schema=schema,
+    )
+    writer.write_table(table)
+    buf.clear()
+
+
 def build_pack(
     pages: Iterable[Page],
     out_dir: Path,
@@ -106,81 +175,61 @@ def build_pack(
     batch_size: int = EMBED_BATCH,
     licenses: dict[str, str] | None = None,
 ) -> Manifest:
-    """Chunk + embed pages with the live pipeline's code, then write the pack."""
+    """Chunk + embed pages lazily with the live pipeline's code, streaming to Parquet."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    page_rows: list[dict] = []
-    passage_rows: list[dict] = []
-    pending: list[tuple[Page, Span, int]] = []  # (page, span, per-page ord)
-
-    for page in pages:
-        spans = chunk(page.text)[:max_passages_per_page]
-        page_rows.append(
-            {
-                "url": page.url,
-                "title": page.title,
-                "text": page.text,
-                "source": page.source,
-                "published": page.published,
-                "updated": page.updated,
-            }
-        )
-        for ord_i, s in enumerate(spans):
-            pending.append((page, s, ord_i))
-
-    # Embed in batches.
-    embeddings: dict[int, list[float]] = {}
-    texts = [embedding_input(p.title, s.heading, p.text[s.start : s.end]) for p, s, _ in pending]
-    for i in range(0, len(texts), batch_size):
-        batch = texts[i : i + batch_size]
-        for j, vec in enumerate(embed(batch)):
-            embeddings[i + j] = vec
-
-    for k, (page, s, ord_i) in enumerate(pending):
-        passage_rows.append(
-            {
-                "page_url": page.url,
-                "ord": ord_i,
-                "content": page.text[s.start : s.end],
-                "char_start": s.start,
-                "char_end": s.end,
-                "heading": s.heading,
-                "embedding": _embedding_bytes(embeddings[k]),
-            }
-        )
-
     pages_path = out_dir / PAGES_FILE
     passages_path = out_dir / PASSAGES_FILE
-    pq.write_table(
-        pa.table(
-            {
-                "url": [r["url"] for r in page_rows],
-                "title": [r["title"] for r in page_rows],
-                "text": [r["text"] for r in page_rows],
-                "source": [r["source"] for r in page_rows],
-                "published": [r["published"] for r in page_rows],
-                "updated": [r["updated"] for r in page_rows],
-            }
-        ),
-        pages_path,
-    )
-    pq.write_table(
-        pa.table(
-            {
-                "page_url": [r["page_url"] for r in passage_rows],
-                "ord": [r["ord"] for r in passage_rows],
-                "content": [r["content"] for r in passage_rows],
-                "char_start": [r["char_start"] for r in passage_rows],
-                "char_end": [r["char_end"] for r in passage_rows],
-                "heading": [r["heading"] for r in passage_rows],
-                "embedding": pa.array(
-                    [r["embedding"] for r in passage_rows], type=pa.binary(dim * 2)
-                ),
-            }
-        ),
-        passages_path,
-    )
+
+    pages_schema = _pages_schema()
+    passages_schema = _passages_schema(dim)
+
+    page_buf: list[Page] = []
+    embed_buf: list[tuple[str, int, str, int, int, str | None, str]] = []
+    passage_buf: list[tuple[str, int, str, int, int, str | None, bytes]] = []
+    passage_count = 0
+
+    def drain_embed_buf(all_remaining: bool = False) -> None:
+        nonlocal passage_count
+        limit = 1 if all_remaining else batch_size
+        while len(embed_buf) >= limit:
+            chunk_items = embed_buf[:batch_size]
+            del embed_buf[:batch_size]
+            vecs = embed([item[6] for item in chunk_items])
+            for item, vec in zip(chunk_items, vecs, strict=True):
+                passage_buf.append((*item[:6], _embedding_bytes(vec)))
+                passage_count += 1
+            if len(passage_buf) >= _ROW_GROUP:
+                _flush_passages(passages_writer, passage_buf, passages_schema)
+
+    with (
+        pq.ParquetWriter(pages_path, pages_schema) as pages_writer,
+        pq.ParquetWriter(passages_path, passages_schema) as passages_writer,
+    ):
+        for page in pages:
+            page_buf.append(page)
+            if len(page_buf) >= _ROW_GROUP:
+                _flush_pages(pages_writer, page_buf, pages_schema)
+            spans = chunk(page.text)[:max_passages_per_page]
+            for ord_i, s in enumerate(spans):
+                content = page.text[s.start : s.end]
+                embed_buf.append(
+                    (
+                        page.url,
+                        ord_i,
+                        content,
+                        s.start,
+                        s.end,
+                        s.heading,
+                        embedding_input(page.title, s.heading, content),
+                    )
+                )
+            if len(embed_buf) >= batch_size:
+                drain_embed_buf()
+
+        drain_embed_buf(all_remaining=True)
+        _flush_pages(pages_writer, page_buf, pages_schema)
+        _flush_passages(passages_writer, passage_buf, passages_schema)
 
     manifest = Manifest(
         name=name,
@@ -190,7 +239,7 @@ def build_pack(
         built_at=datetime.now(UTC).isoformat(),
         model=model,
         dim=dim,
-        passage_count=len(passage_rows),
+        passage_count=passage_count,
         files={
             PAGES_FILE: sha256_file(pages_path),
             PASSAGES_FILE: sha256_file(passages_path),
@@ -236,6 +285,13 @@ PACKS: dict[str, dict] = {
         "license": "CC BY-SA",
         "source": "Wikimedia (top articles by pageviews)",
         "size": "~1.2–1.6M passages",
+        "url": None,
+    },
+    "commoncrawl-devdocs": {
+        "title": "Developer documentation (Common Crawl)",
+        "license": "per-site; private index use only (from Common Crawl)",
+        "source": "36 developer documentation sites (Common Crawl)",
+        "size": "~1–4.5M passages",
         "url": None,
     },
 }

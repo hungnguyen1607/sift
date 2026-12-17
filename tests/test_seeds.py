@@ -74,3 +74,52 @@ def test_manifest_roundtrip(tmp_path):
     assert m.name == "d" and m.license == "MIT" and m.dim == DIM
     raw = json.loads((tmp_path / MANIFEST_FILE).read_text())
     assert set(raw["files"]) == {PAGES_FILE, PASSAGES_FILE}
+
+
+def test_build_pack_streaming_bounded_memory(tmp_path):
+    import tracemalloc
+
+    def gen_pages():
+        for i in range(5_000):
+            yield Page(
+                f"https://ex.dev/p/{i}",
+                f"Title {i}",
+                f"Paragraph {i} with enough words to make a single passage. " * 4,
+                "devdocs",
+            )
+
+    tracemalloc.start()
+    try:
+        manifest = build_pack(
+            gen_pages(),
+            tmp_path,
+            name="stream-test",
+            license="MIT",
+            source="s",
+            embed=fake_embed,
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert manifest.passage_count == 5_000
+    assert verify_pack(tmp_path).passage_count == 5_000
+    assert peak < 50 * 1024 * 1024
+
+
+async def test_load_pack_rejects_mismatched_model_or_dim(tmp_path):
+    import pytest
+
+    from sift.seeds.load import load_pack
+
+    build_pack(
+        make_pages(),
+        tmp_path,
+        name="bad-model",
+        license="MIT",
+        source="s",
+        embed=fake_embed,
+        model="other/wrong-model",
+    )
+    with pytest.raises(ValueError, match="expected"):
+        await load_pack(None, tmp_path)
