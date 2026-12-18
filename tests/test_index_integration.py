@@ -336,3 +336,18 @@ async def test_drop_and_rebuild_pg_vector_index(pool):
     await rebuild_hnsw(pool)
     async with pool.acquire() as c:
         assert await pg_vector_index_exists(c)
+
+
+async def test_known_urls_for_resume(pool):
+    from sift.cli.sift import _known_urls
+
+    emb = FakeEmbedder()
+    for url in ("https://docs.python.org/3/a.html", "https://docs.python.org/2/b.html"):
+        await queue.enqueue(pool, "index_page", page_payload(page(url=url)))
+        await run_once(pool, emb)
+    await queue.enqueue(pool, "index_page", {"url": "https://docs.python.org/3/queued.html"})
+    known = await _known_urls(pool, "docs.python.org/3/*")
+    assert known == {
+        "https://docs.python.org/3/a.html",
+        "https://docs.python.org/3/queued.html",
+    }

@@ -1,0 +1,30 @@
+{"id": "person-01", "type": "person", "query": "nurse managers at hospitals in Lyon", "key_fields": ["name", "title"], "expect": {"role_any": ["nurse", "nursing"]}}
+{"id": "person-02", "type": "person", "query": "maintainers of popular rust crates", "key_fields": ["name", "profile_url"], "expect": {"role_any": ["maintainer", "core", "contributor", "author"]}}
+{"id": "person-03", "type": "person", "query": "data journalists in Nairobi", "key_fields": ["name", "title"], "expect": {"role_any": ["journalist", "reporter", "data"]}}
+{"id": "person-04", "type": "person", "query": "sr backend engineers @shopify in montreal", "key_fields": ["name", "title", "company"], "expect": {"company": "Shopify"}}
+{"id": "person-05", "type": "person", "query": "university recruiters at Google", "key_fields": ["name", "title", "company"], "expect": {"company": "Google"}}
+{"id": "person-06", "type": "person", "query": "founders of climate startups in Toronto", "key_fields": ["name", "title"], "expect": {"role_any": ["founder", "co-founder", "ceo"]}}
+{"id": "job-01", "type": "job", "query": "remote junior data analyst jobs", "key_fields": ["title", "company"], "expect": {"role_any": ["analyst"]}}
+{"id": "job-02", "type": "job", "query": "electrician apprenticeships in Ontario", "key_fields": ["title", "location"], "expect": {"role_any": ["electric"]}}
+{"id": "job-03", "type": "job", "query": "rust engineer jobs in Berlin", "key_fields": ["title", "company"], "expect": {"role_any": ["rust", "engineer"]}}
+{"id": "job-04", "type": "job", "query": "registered nurse openings in Vancouver", "key_fields": ["title", "company"], "expect": {"role_any": ["nurse"]}}
+{"id": "job-05", "type": "job", "query": "product designer roles at Figma", "key_fields": ["title", "company"], "expect": {"company": "Figma"}}
+{"id": "product-01", "type": "product", "query": "used road bikes under €800", "key_fields": ["name", "price"], "expect": {"price_max": 800}}
+{"id": "product-02", "type": "product", "query": "e-readers with physical buttons under $250", "key_fields": ["name", "price"], "expect": {"price_max": 250}}
+{"id": "product-03", "type": "product", "query": "mechanical keyboards under $100", "key_fields": ["name", "price"], "expect": {"price_max": 100}}
+{"id": "product-04", "type": "product", "query": "standing desks between 300 and 600 usd", "key_fields": ["name", "price"], "expect": {"price_max": 600}}
+{"id": "product-05", "type": "product", "query": "refurbished thinkpad laptops", "key_fields": ["name", "price"], "expect": {}}
+{"id": "place-01", "type": "place", "query": "vegan bakeries in Osaka", "key_fields": ["name", "address"], "expect": {}}
+{"id": "place-02", "type": "place", "query": "co-working spaces in Lisbon open 24/7", "key_fields": ["name", "address"], "expect": {}}
+{"id": "place-03", "type": "place", "query": "climbing gyms in Montreal", "key_fields": ["name", "address"], "expect": {}}
+{"id": "place-04", "type": "place", "query": "public libraries in Nairobi", "key_fields": ["name", "address"], "expect": {}}
+{"id": "place-05", "type": "place", "query": "ramen restaurants near Shinjuku", "key_fields": ["name", "address"], "expect": {}}
+{"id": "event-01", "type": "event", "query": "climate tech meetups in Berlin next month", "key_fields": ["name", "start_date"], "expect": {}}
+{"id": "event-02", "type": "event", "query": "chess tournaments in 2027", "key_fields": ["name", "start_date"], "expect": {"year": 2027}}
+{"id": "event-03", "type": "event", "query": "AI conferences in Europe in 2027", "key_fields": ["name", "start_date"], "expect": {"year": 2027}}
+{"id": "event-04", "type": "event", "query": "jazz festivals in Montreal", "key_fields": ["name", "start_date"], "expect": {}}
+{"id": "paper-01", "type": "paper", "query": "2025 studies on sleep and memory", "key_fields": ["title", "authors", "year"], "expect": {"year": 2025}}
+{"id": "paper-02", "type": "paper", "query": "papers on retrieval-augmented generation benchmarks", "key_fields": ["title", "authors"], "expect": {}}
+{"id": "paper-03", "type": "paper", "query": "research on microplastics in drinking water", "key_fields": ["title", "authors", "year"], "expect": {}}
+{"id": "paper-04", "type": "paper", "query": "studies on remote work productivity", "key_fields": ["title", "authors"], "expect": {}}
+{"id": "paper-05", "type": "paper", "query": "papers on protein structure prediction 2024", "key_fields": ["title", "year"], "expect": {"year": 2024}}

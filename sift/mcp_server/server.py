@@ -15,6 +15,7 @@ Tools:
 
 from __future__ import annotations
 
+import json
 import os
 
 import httpx
@@ -36,12 +37,12 @@ DEFAULT_URL = "http://localhost:8000"
 EXTRACT_TOKEN_LIMIT = 4000
 
 
-def _client() -> httpx.AsyncClient:
+def _client(timeout: float | None = 20.0) -> httpx.AsyncClient:
     base = os.environ.get("SIFT_URL", DEFAULT_URL).rstrip("/")
     headers = {}
     if os.environ.get("SIFT_API_KEY"):
         headers["Authorization"] = f"Bearer {os.environ['SIFT_API_KEY']}"
-    return httpx.AsyncClient(base_url=base, headers=headers, timeout=20.0)
+    return httpx.AsyncClient(base_url=base, headers=headers, timeout=timeout)
 
 
 def _date(r: dict) -> str:
@@ -116,6 +117,29 @@ async def verify_impl(client: httpx.AsyncClient, claim: str, max_sources: int = 
     for group in ("supporting", "contradicting"):
         for ev in data.get(group, []):
             lines.append(f"[{group}] {ev['quote']!r} — {ev['url']}")
+    return "\n".join(lines)
+
+
+async def find_impl(
+    client: httpx.AsyncClient,
+    query: str,
+    type: str = "auto",
+    depth: str = "standard",
+    max_results: int | None = 25,
+) -> str:
+    resp = await client.post(
+        "/v1/find",
+        json={"query": query, "type": type, "depth": depth, "max_results": max_results},
+    )
+    if resp.status_code == 422:
+        return resp.json().get("detail", "couldn't understand the question")
+    resp.raise_for_status()
+    data = resp.json()
+    lines = [f"{data['type']} · interpreted as {json.dumps(data['interpreted_as'])}"]
+    for i, r in enumerate(data["results"], 1):
+        fields = ", ".join(f"{k}: {v}" for k, v in r["fields"].items() if v not in (None, ""))
+        src = r["sources"][0] if r["sources"] else ""
+        lines.append(f"[{i}] {fields} (confidence {r['confidence']}; {src})")
     return "\n".join(lines)
 
 
@@ -211,6 +235,19 @@ async def verify(claim: str, max_sources: int = 5) -> str:
     the exact supporting/contradicting quotes."""
     async with _client() as client:
         return await verify_impl(client, claim, max_sources)
+
+
+@mcp.tool()
+async def find(
+    query: str, type: str = "auto", depth: str = "standard", max_results: int = 25
+) -> str:
+    """Find any kind of thing (people, jobs, products, places, events, papers),
+    phrased however you like. Returns a strict table: the same fields for every
+    result, normalized values, a confidence score and the source URLs. Use
+    depth "deep" or "exhaustive" to dig further (slower)."""
+    timeout = None if depth in ("deep", "exhaustive") else 120.0
+    async with _client(timeout) as client:
+        return await find_impl(client, query, type, depth, max_results)
 
 
 def main() -> None:

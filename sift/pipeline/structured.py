@@ -38,7 +38,7 @@ def _objects(html: str):
                 stack.extend(node)
             elif isinstance(node, dict):
                 yield node
-                for key in ("@graph", "mainEntity", "itemListElement"):
+                for key in ("@graph", "mainEntity", "itemListElement", "item"):
                     if key in node:
                         stack.append(node[key])
 

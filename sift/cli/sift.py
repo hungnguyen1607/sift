@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from sift.api.auth import new_key
+from sift.cli.argtypes import non_negative_float, positive_float, positive_int
 from sift.config import get_settings
 from sift.index.db import create_pool, migrate
 from sift.pipeline.candidates import domain_of
@@ -66,7 +67,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     crawl.add_argument(
         "--max-pages",
-        type=int,
+        type=positive_int,
         default=200,
         help="pages to queue (per seed URL or Common Crawl pattern; per source for a collection)",
     )
@@ -98,6 +99,29 @@ def _parser() -> argparse.ArgumentParser:
     )
     cc.add_argument("--cc-lang", default="eng", help='keep pages in this language ("" for any)')
     cc.add_argument("--cc-concurrency", type=int, default=6, help="record fetches in flight")
+    cc.add_argument(
+        "--cc-source",
+        choices=["https", "s3"],
+        default="https",
+        help="https: data.commoncrawl.org (anywhere); s3: signed reads of the bucket "
+        "(needs AWS credentials; only from inside AWS us-east-1)",
+    )
+    cc.add_argument(
+        "--cc-rate",
+        type=positive_float,
+        help="max requests/s to Common Crawl (default 4 for https, 50 for s3)",
+    )
+    cc.add_argument(
+        "--cc-max-wait",
+        type=non_negative_float,
+        default=20,
+        help="minutes to wait out a Common Crawl block before stopping (default 20)",
+    )
+    cc.add_argument(
+        "--cc-refetch",
+        action="store_true",
+        help="download pages that are already indexed (default: skip them, so re-runs resume)",
+    )
 
     index = sub.add_parser("index", help="maintain the local index")
     index_sub = index.add_subparsers(dest="action", required=True)
@@ -149,6 +173,22 @@ def _parser() -> argparse.ArgumentParser:
     similar.add_argument("--max-results", type=int, default=10)
     similar.add_argument("--no-live", action="store_true", help="index only, no live widening")
     similar.add_argument("--json", action="store_true", dest="as_json")
+
+    find = sub.add_parser("find", help="find any kind of thing; strict, cited table")
+    find.add_argument("query")
+    find.add_argument(
+        "--type",
+        default="auto",
+        choices=["auto", "person", "job", "product", "place", "event", "paper"],
+    )
+    find.add_argument(
+        "--depth", default="standard", choices=["quick", "standard", "deep", "exhaustive"]
+    )
+    find.add_argument("--max-results", type=positive_int, default=25)
+    find.add_argument("--all", action="store_true", help="return everything found (no max)")
+    find.add_argument("--min-confidence", type=float, default=0.0)
+    find.add_argument("--csv", metavar="FILE", help="also write the table to a CSV file")
+    find.add_argument("--json", action="store_true", dest="as_json")
 
     sub.add_parser("doctor")
     return p
@@ -228,7 +268,17 @@ def _show(report: CrawlReport) -> None:
 
 
 async def _run_job(
-    crawler, seeds, *, header, scope, source, follow, args, enqueue, min_words
+    crawler,
+    seeds,
+    *,
+    header,
+    scope,
+    source,
+    follow,
+    args,
+    enqueue,
+    min_words,
+    max_pages: int | None = None,
 ) -> int:
     """One crawl_into_index run with progress and Ctrl-C reporting; returns pages queued."""
     print(header, flush=True)
@@ -240,7 +290,7 @@ async def _run_job(
             enqueue=enqueue,
             scope=scope,
             source=source,
-            max_pages=args.max_pages,
+            max_pages=args.max_pages if max_pages is None else max_pages,
             min_words=min_words,
             follow_links=follow,
             dry_run=args.dry_run,
@@ -293,13 +343,51 @@ async def _crawl_live(args: argparse.Namespace, settings, enqueue, min_words: in
     return queued
 
 
-async def _crawl_commoncrawl(args: argparse.Namespace, settings, enqueue, min_words: int) -> int:
+async def _known_urls(pool, pattern: str) -> set[str]:
+    """Normalized URLs under ``pattern`` that are already indexed or waiting in
+    the job queue, so a re-run doesn't download them again."""
+    from sift.pipeline.candidates import normalize_url
+    from sift.seeds.commoncrawl import pattern_like, pattern_matches
+
+    rows = await pool.fetch(
+        "SELECT url_norm FROM pages WHERE url_norm ILIKE $1", pattern_like(pattern)
+    )
+    known = {r["url_norm"] for r in rows}
+    queued = await pool.fetch(
+        "SELECT payload->>'url' AS url FROM jobs "
+        "WHERE kind = 'index_page' AND status IN ('queued', 'running')"
+    )
+    for r in queued:
+        if r["url"]:
+            norm = normalize_url(r["url"])
+            if pattern_matches(pattern, norm):
+                known.add(norm)
+    return known
+
+
+def _blocked_report(done: list[str], remaining: list[str], queued: int, reason: str) -> str:
+    """What to tell the user when Common Crawl blocks an import."""
+    lines = [
+        f"stopped: {reason}.",
+        f"  imported ({len(done)}): {', '.join(done) or '-'}",
+        f"  not finished ({len(remaining)}): {', '.join(remaining) or '-'}",
+        f"  {queued} pages were queued in this run and are kept.",
+        "Blocks usually lift within an hour. Run the same command again then: pages "
+        "already indexed are skipped, so only the rest is downloaded.",
+    ]
+    return "\n".join(lines)
+
+
+async def _crawl_commoncrawl(
+    args: argparse.Namespace, settings, enqueue, min_words: int, pool
+) -> int:
+    from sift.seeds.cc_http import discover_crawls, make_cc_client
     from sift.seeds.commoncrawl import (
+        CommonCrawlBlocked,
         CommonCrawlError,
         CommonCrawlSource,
         pattern_source,
         read_patterns,
-        recent_crawls,
     )
 
     if args.cc_patterns:
@@ -309,42 +397,80 @@ async def _crawl_commoncrawl(args: argparse.Namespace, settings, enqueue, min_wo
             sys.exit(f"could not read {args.cc_patterns}: {e}")
     else:
         jobs = [(p, None) for p in args.commoncrawl]
+    if not jobs:
+        sys.exit(f"no patterns in {args.cc_patterns} (one PATTERN [LABEL] per line)")
+    names = [label or args.source or pattern_source(p) for p, label in jobs]
 
-    async with httpx.AsyncClient(
-        headers={"User-Agent": settings.user_agent},
-        timeout=httpx.Timeout(30.0, connect=10.0),
-        limits=httpx.Limits(max_connections=args.cc_concurrency + 2),
-    ) as client:
+    try:
+        client, data_url = make_cc_client(
+            user_agent=settings.user_agent,
+            source=args.cc_source,
+            rate=args.cc_rate,
+            concurrency=args.cc_concurrency,
+            max_block_s=args.cc_max_wait * 60,
+        )
+    except CommonCrawlError as e:
+        sys.exit(f"common crawl: {e}")
+
+    queued = 0
+    done: list[str] = []
+    source = None
+    async with client:
         try:
-            crawls = args.cc_crawl or await recent_crawls(client, args.cc_crawls)
+            for (pattern, _label), name in zip(jobs, names, strict=True):
+                known = set() if args.cc_refetch else await _known_urls(pool, pattern)
+                budget = args.max_pages - len(known)
+                if budget <= 0:
+                    print(f"skipping {name}: already has {len(known)} pages", flush=True)
+                    done.append(name)
+                    continue
+                if source is None:
+                    # Only now, when a site actually needs downloading: a re-run
+                    # where every site is done makes no Common Crawl requests.
+                    crawls = args.cc_crawl or await discover_crawls(
+                        client, args.cc_crawls, data_url=data_url
+                    )
+                    print(
+                        f"common crawl: {', '.join(crawls)} via {data_url} "
+                        f"(at most {client.pacer.target:g} requests/s)",
+                        flush=True,
+                    )
+                    source = CommonCrawlSource(
+                        client,
+                        crawls=crawls,
+                        max_pages=FETCH_PER_ACCEPTED * args.max_pages,
+                        concurrency=args.cc_concurrency,
+                        lang=args.cc_lang or None,
+                        data_url=data_url,
+                    )
+                source.skip_urls = known
+                source.max_pages = FETCH_PER_ACCEPTED * budget
+                header = f"importing {name}: {pattern}"
+                if known:
+                    header += f" ({len(known)} already indexed, up to {budget} more)"
+                queued += await _run_job(
+                    source,
+                    [pattern],
+                    header=header,
+                    scope=None,
+                    source=name,
+                    follow=False,
+                    args=args,
+                    enqueue=enqueue,
+                    min_words=min_words,
+                    max_pages=budget,
+                )
+                done.append(name)
+        except CommonCrawlBlocked as e:
+            print(_blocked_report(done, names[len(done) :], queued, str(e)), flush=True)
+            sys.exit(3)
         except CommonCrawlError as e:
             sys.exit(f"could not reach Common Crawl: {e}")
-        print(f"common crawl: {', '.join(crawls)}", flush=True)
-        source = CommonCrawlSource(
-            client,
-            crawls=crawls,
-            max_pages=FETCH_PER_ACCEPTED * args.max_pages,
-            concurrency=args.cc_concurrency,
-            lang=args.cc_lang or None,
-        )
-        queued = 0
-        for pattern, label in jobs:
-            name = label or args.source or pattern_source(pattern)
-            queued += await _run_job(
-                source,
-                [pattern],
-                header=f"importing {name}: {pattern}",
-                scope=None,
-                source=name,
-                follow=False,
-                args=args,
-                enqueue=enqueue,
-                min_words=min_words,
-            )
-        if source.stats:
-            print(
-                "skipped records: " + ", ".join(f"{k} {v}" for k, v in source.stats.most_common())
-            )
+    if source is not None and source.stats:
+        print("skipped records: " + ", ".join(f"{k} {v}" for k, v in source.stats.most_common()))
+    slowed = {k: v for k, v in client.pacer.stats.items() if k != "ok"}
+    if slowed:
+        print("Common Crawl slowed us down: " + ", ".join(f"{k} {v}x" for k, v in slowed.items()))
     return queued
 
 
@@ -353,7 +479,7 @@ async def _crawl(pool, args: argparse.Namespace) -> None:
     min_words = settings.crawl_min_words if args.min_words is None else args.min_words
     enqueue = _enqueue_to(pool)
     if args.commoncrawl or args.cc_patterns:
-        queued = await _crawl_commoncrawl(args, settings, enqueue, min_words)
+        queued = await _crawl_commoncrawl(args, settings, enqueue, min_words, pool)
     else:
         queued = await _crawl_live(args, settings, enqueue, min_words)
 
@@ -663,6 +789,60 @@ async def _doctor(pool, redis, http) -> None:
     sys.exit(0 if ok else 1)
 
 
+async def _find(args: argparse.Namespace) -> None:
+    base = os.environ.get("SIFT_URL", "http://localhost:8000").rstrip("/")
+    body = {
+        "query": args.query,
+        "type": args.type,
+        "depth": args.depth,
+        "max_results": None if args.all else args.max_results,
+        "min_confidence": args.min_confidence,
+    }
+    timeout = None if args.depth in ("deep", "exhaustive") else 120.0
+    async with httpx.AsyncClient(base_url=base, timeout=timeout) as client:
+        resp = await client.post("/v1/find", json=body)
+    if resp.status_code == 422:
+        sys.exit(resp.json().get("detail", "couldn't understand the question"))
+    resp.raise_for_status()
+    data = resp.json()
+    if args.as_json:
+        print(json.dumps(data, indent=2, default=str))
+    else:
+        print(f"{data['type']}: {json.dumps(data['interpreted_as'])}")
+        st = data["stats"]
+        print(
+            f"{len(data['results'])} results · {st['candidates']} candidates · "
+            f"{st['duplicates_merged']} duplicates merged · {st['filtered_out']} filtered · "
+            f"{data['response_time']}s"
+        )
+        for i, r in enumerate(data["results"], 1):
+            shown = [str(v) for v in list(r["fields"].values())[:4] if v not in (None, "")]
+            print(f"[{i}] {' | '.join(shown)}  ({r['confidence_label']} {r['confidence']})")
+            print(f"     {r['sources'][0] if r['sources'] else ''}")
+    if args.csv and data["results"]:
+        await asyncio.to_thread(_write_find_csv, args.csv, data["results"])
+        print(f"wrote {len(data['results'])} rows to {args.csv}")
+
+
+def _write_find_csv(path: str, results: list[dict]) -> None:
+    """One row per result: every field, then confidence, evidence and sources."""
+    import csv
+
+    names = list(results[0]["fields"])
+    with open(path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow([*names, "confidence", "evidence", "sources"])
+        for r in results:
+            w.writerow(
+                [
+                    *(r["fields"][k] for k in names),
+                    r["confidence"],
+                    r["evidence"] or "",
+                    " ".join(r["sources"]),
+                ]
+            )
+
+
 async def _dispatch(args: argparse.Namespace) -> None:
     settings = get_settings()
 
@@ -672,6 +852,9 @@ async def _dispatch(args: argparse.Namespace) -> None:
         return
     if args.command == "similar":
         await _similar(args.url, args.max_results, not args.no_live, args.as_json)
+        return
+    if args.command == "find":
+        await _find(args)
         return
     if args.command == "search":
         await _search(args.query, args.depth, args.max_tokens, args.as_json, args.index_only)

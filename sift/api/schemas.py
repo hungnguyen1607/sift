@@ -2,7 +2,7 @@
 clients (LangChain, CrewAI) work by changing the base URL."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -188,4 +188,38 @@ class VerifyResponse(BaseModel):
     confidence: float
     supporting: list[VerifyEvidence]
     contradicting: list[VerifyEvidence]
+    response_time: float
+
+
+class FindRequest(BaseModel):
+    query: str = Field(..., min_length=2, max_length=500)
+    # "auto" detects it from the query.
+    type: Literal["auto", "person", "job", "product", "place", "event", "paper"] = "auto"
+    # Explicit constraints that override what's parsed from the query:
+    # company, roles, seniority, locations, price_min, price_max, currency,
+    # date_from, date_to (ISO), remote, exclude, include_former.
+    filters: dict[str, Any] = Field(default_factory=dict)
+    depth: Literal["quick", "standard", "deep", "exhaustive"] = "standard"
+    max_results: int | None = Field(25, ge=1, le=10_000)  # None = everything found
+    min_confidence: float = Field(0.0, ge=0.0, le=1.0)
+
+
+class FindResult(BaseModel):
+    type: str
+    fields: dict[str, Any]  # every field of the type, null when unknown
+    confidence: float
+    confidence_label: Literal["high", "medium", "low"]
+    matched: dict[str, bool | None]
+    evidence: str | None = None
+    sources: list[str]
+    conflicts: dict[str, list[Any]] = Field(default_factory=dict)
+    seen: str
+
+
+class FindResponse(BaseModel):
+    query: str
+    type: str
+    interpreted_as: dict[str, Any]
+    results: list[FindResult]
+    stats: dict[str, Any]
     response_time: float

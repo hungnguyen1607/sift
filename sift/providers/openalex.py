@@ -54,6 +54,18 @@ class OpenAlexProvider(Provider):
                     extra={
                         "authorships": len(item.get("authorships", [])),
                         "cited_by": item.get("cited_by_count"),
+                        "authors": [
+                            (a.get("author") or {}).get("display_name")
+                            for a in item.get("authorships", [])[:20]
+                            if (a.get("author") or {}).get("display_name")
+                        ],
+                        "doi": (item.get("doi") or "").removeprefix("https://doi.org/") or None,
+                        "venue": (
+                            ((item.get("primary_location") or {}).get("source") or {}).get(
+                                "display_name"
+                            )
+                        ),
+                        "year": item.get("publication_year"),
                     },
                 )
             )

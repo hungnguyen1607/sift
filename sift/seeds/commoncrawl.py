@@ -31,6 +31,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -68,6 +69,23 @@ _META_CHARSET = re.compile(rb"""<meta[^>]+charset=["']?([\w.:-]+)""", re.I)
 
 class CommonCrawlError(Exception):
     """Common Crawl's data server didn't answer usefully after retries."""
+
+
+class CommonCrawlBlocked(Exception):
+    """Common Crawl has been refusing this machine ("Request blocked") for longer
+    than we're willing to wait. Deliberately NOT a CommonCrawlError: per-record
+    and per-crawl error handling must not swallow it. Imports stop and can be
+    resumed later by running the same command again."""
+
+
+# CloudFront's rate-limit page. S3 also answers 403 for a *missing* key (with an
+# XML AccessDenied body), so the body is what tells "blocked" from "missing".
+_BLOCK_MARKERS = ("Request blocked", "The request could not be satisfied")
+
+
+def is_block_page(body: bytes | str) -> bool:
+    text = body.decode("latin-1", "replace") if isinstance(body, bytes) else body
+    return any(marker in text[:4096] for marker in _BLOCK_MARKERS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,28 +130,63 @@ async def _range_get(
     """Bytes ``start..end`` (inclusive) of ``url``. Streams, so the status is
     checked before any body is read: a 200 would mean the server ignored the
     Range header and is sending a whole multi-GB file. Retries timeouts, dropped
-    connections, 429/5xx and short reads; anything else fails at once."""
+    connections, 5xx and short reads; anything else fails at once.
+
+    With a paced client (``client.pacer``, see cc_http.py) every request first
+    waits its turn, and 429/503 or a CloudFront block page become a shared
+    pause plus a slower rate instead of an error. Those retries don't use up
+    ``attempts``; the pacer raises CommonCrawlBlocked if a block lasts too long."""
+    pacer = getattr(client, "pacer", None)
     want = end - start + 1
     reason = ""
-    for attempt in range(attempts):
+    attempt = 0
+    while True:
+        if pacer is not None:
+            await pacer.acquire()
         retry_after = 0.0
+        slow: str | None = None
         try:
             async with client.stream("GET", url, headers={"Range": f"bytes={start}-{end}"}) as resp:
                 if resp.status_code == 206:
                     body = await resp.aread()
                     if len(body) == want:
+                        if pacer is not None:
+                            pacer.ok()
                         return body
                     reason = f"short read {len(body)}/{want}"
+                elif resp.status_code in (429, 503):
+                    slow, reason = "throttled", f"HTTP {resp.status_code}"
+                    retry_after = _retry_after_s(resp)
+                elif resp.status_code == 403 and is_block_page(await resp.aread()):
+                    slow, reason = "blocked", "HTTP 403 (request blocked)"
                 elif resp.status_code in _RETRY_STATUS:
                     reason = f"HTTP {resp.status_code}"
-                    retry_after = _retry_after_s(resp)
                 else:
                     raise CommonCrawlError(f"{url}: HTTP {resp.status_code}")
         except httpx.TransportError as e:
             reason = type(e).__name__
-        if attempt + 1 < attempts:
-            await asyncio.sleep(_backoff(attempt, base_delay, retry_after))
-    raise CommonCrawlError(f"{url} [{start}-{end}]: {reason} after {attempts} attempts")
+        if slow is not None and pacer is not None:
+            pacer.slow_down(slow, retry_after)
+            continue  # paced: wait it out without using up an attempt
+        attempt += 1
+        if attempt >= attempts:
+            raise CommonCrawlError(f"{url} [{start}-{end}]: {reason} after {attempts} attempts")
+        await asyncio.sleep(_backoff(attempt - 1, base_delay, retry_after))
+
+
+async def _blocked(client: httpx.AsyncClient, url: str) -> bool | None:
+    """For a 403 on HEAD (no body to look at): fetch one byte to tell a
+    CloudFront block page (True) from S3's "missing key" answer (False).
+    None if the check itself failed: unknown, so the caller retries rather than
+    calling the file missing (that would skip a whole crawl on a flaky line)."""
+    pacer = getattr(client, "pacer", None)
+    if pacer is not None:
+        await pacer.acquire()
+    try:
+        async with client.stream("GET", url, headers={"Range": "bytes=0-0"}) as resp:
+            return resp.status_code == 403 and is_block_page(await resp.aread())
+    except httpx.TransportError:
+        return None
 
 
 async def _size(
@@ -143,25 +196,48 @@ async def _size(
     attempts: int = ATTEMPTS,
     base_delay: float = BASE_DELAY_S,
 ) -> int | None:
-    """Content length via HEAD, or None if the file doesn't exist (403/404:
-    S3 answers 403 for missing keys when listing is off)."""
+    """Content length via HEAD, or None if the file doesn't exist (404, or a
+    403 that isn't a block page: S3 answers 403 for missing keys when listing
+    is off). Paced like ``_range_get``."""
+    pacer = getattr(client, "pacer", None)
     reason = ""
-    for attempt in range(attempts):
+    attempt = 0
+    while True:
+        if pacer is not None:
+            await pacer.acquire()
+        slow: str | None = None
         try:
             resp = await client.head(url)
         except httpx.TransportError as e:
             reason = type(e).__name__
         else:
             if resp.status_code == 200:
+                if pacer is not None:
+                    pacer.ok()
                 return int(resp.headers["content-length"])
-            if resp.status_code in (403, 404):
+            if resp.status_code == 404:
                 return None
-            if resp.status_code not in _RETRY_STATUS:
+            if resp.status_code == 403:
+                verdict = await _blocked(client, url)
+                if verdict is False:
+                    return None  # S3: missing key
+                if verdict:
+                    slow, reason = "blocked", "HTTP 403 (request blocked)"
+                else:
+                    reason = "HTTP 403 (couldn't check whether it was a block)"
+            elif resp.status_code in (429, 503):
+                slow, reason = "throttled", f"HTTP {resp.status_code}"
+            elif resp.status_code in _RETRY_STATUS:
+                reason = f"HTTP {resp.status_code}"
+            else:
                 raise CommonCrawlError(f"{url}: HTTP {resp.status_code}")
-            reason = f"HTTP {resp.status_code}"
-        if attempt + 1 < attempts:
-            await asyncio.sleep(_backoff(attempt, base_delay))
-    raise CommonCrawlError(f"{url}: {reason} after {attempts} attempts")
+        if slow is not None and pacer is not None:
+            pacer.slow_down(slow)
+            continue
+        attempt += 1
+        if attempt >= attempts:
+            raise CommonCrawlError(f"{url}: {reason} after {attempts} attempts")
+        await asyncio.sleep(_backoff(attempt - 1, base_delay))
 
 
 # -------------------------------------------------------------------- crawls
@@ -449,6 +525,36 @@ def pattern_source(pattern: str) -> str:
     return domain_of("https://" + rest) or pattern
 
 
+def _pattern_parts(pattern: str) -> tuple[str, str, bool]:
+    """(host, path prefix, every-subdomain?) as normalize_url() would see them."""
+    rest = pattern.strip().split("://", 1)[-1].removesuffix("*")
+    host, _, path = rest.partition("/")
+    host = host.lower().split(":", 1)[0].rstrip(".")
+    if host.startswith("*."):
+        return host[2:], "", True
+    return host.removeprefix("www."), path, False
+
+
+def pattern_like(pattern: str) -> str:
+    """An ILIKE pattern matching the ``pages.url_norm`` values under ``pattern``."""
+
+    def esc(s: str) -> str:
+        return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    host, path, wildcard = _pattern_parts(pattern)
+    if wildcard:
+        return f"https://%.{esc(host)}/%"
+    return f"https://{esc(host)}/{esc(path)}%"
+
+
+def pattern_matches(pattern: str, url_norm: str) -> bool:
+    """Whether a normalize_url() result falls under ``pattern``."""
+    host, path, wildcard = _pattern_parts(pattern)
+    if wildcard:
+        return (urlsplit(url_norm).hostname or "").endswith("." + host)
+    return url_norm.lower().startswith(f"https://{host}/{path}".lower())
+
+
 def read_patterns(path: Path) -> list[tuple[str, str | None]]:
     """``PATTERN [LABEL]`` per line; ``#`` comments and blank lines ignored."""
     out: list[tuple[str, str | None]] = []
@@ -495,6 +601,9 @@ class CommonCrawlSource:
         self.base_delay = base_delay
         self.data_url = data_url
         self.stats: Counter[str] = Counter()  # why records were skipped
+        # Normalized URLs not to download (already indexed or queued). The CLI
+        # sets this per pattern, which is what makes re-runs resume cheaply.
+        self.skip_urls: set[str] = set()
         self._indexes = {
             c: ClusterIndex(client, c, base_delay=base_delay, data_url=data_url) for c in crawls
         }
@@ -515,6 +624,9 @@ class CommonCrawlSource:
                     ) as records:
                         async for rec in records:
                             key = normalize_url(rec.url)
+                            if key in self.skip_urls:
+                                self.stats["already indexed"] += 1
+                                continue
                             if key in seen:
                                 continue
                             seen.add(key)

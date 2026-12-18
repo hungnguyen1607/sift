@@ -1,0 +1,16 @@
+pages:     1836
+passages:  15033
+queue:     11 queued, 1 running, 0 failed, oldest 23s
+cache:     272 hits / 1161 misses (19.0%)
+fetched:   2026-11-09 to 2026-12-17
+by source:
+  wikipedia                689
+  stackexchange            325
+  hn                       274
+  searxng                  253
+  arxiv                    51
+  wikivoyage               31
+  aws                      20
+  docs.python.org          20
+  postgres                 20
+  mdn                      20

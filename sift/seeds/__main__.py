@@ -21,8 +21,7 @@ from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import httpx
-
+from sift.cli.argtypes import non_negative_float, positive_float, positive_int
 from sift.config import get_settings
 from sift.pipeline.embed import MODEL_NAME, normalize
 from sift.pipeline.models import Page
@@ -78,18 +77,14 @@ def _load_pages(path: Path) -> list[Page]:
 
 
 async def _build_commoncrawl(args: argparse.Namespace, embed, out: Path):
-    from sift.seeds.commoncrawl import (
-        DATA_URL,
-        CommonCrawlSource,
-        pattern_source,
-        read_patterns,
-        recent_crawls,
-    )
+    from sift.seeds.cc_http import discover_crawls, make_cc_client
+    from sift.seeds.commoncrawl import CommonCrawlSource, pattern_source, read_patterns
     from sift.seeds.ingest import FETCH_PER_ACCEPTED, CrawlReport, crawl_into_index
 
     patterns_path = Path(args.patterns)
     jobs = read_patterns(patterns_path)
-    data_url = DATA_URL
+    if not jobs:
+        sys.exit(f"no patterns in {patterns_path} (one PATTERN [LABEL] per line)")
     settings = get_settings()
     workers = args.workers or os.cpu_count() or 1
     licenses = {
@@ -152,12 +147,15 @@ async def _build_commoncrawl(args: argparse.Namespace, embed, out: Path):
     )
 
     try:
-        async with httpx.AsyncClient(
-            headers={"User-Agent": settings.user_agent},
-            timeout=httpx.Timeout(30.0, connect=10.0),
-            limits=httpx.Limits(max_connections=args.concurrency + 2),
-        ) as client:
-            crawls = await recent_crawls(client, args.crawls, data_url=data_url)
+        client, data_url = make_cc_client(
+            user_agent=settings.user_agent,
+            source=args.cc_source,
+            rate=args.cc_rate,
+            concurrency=args.concurrency,
+            max_block_s=args.cc_max_wait * 60,
+        )
+        async with client:
+            crawls = await discover_crawls(client, args.crawls, data_url=data_url)
             print(f"common crawl: {', '.join(crawls)} ({data_url})", flush=True)
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 source = CommonCrawlSource(
@@ -216,7 +214,13 @@ async def _build(args: argparse.Namespace) -> None:
     if args.pack in ("commoncrawl", "commoncrawl-devdocs"):
         if not args.patterns:
             sys.exit("error: commoncrawl build requires --patterns FILE")
-        manifest = await _build_commoncrawl(args, embed, out)
+        from sift.seeds.commoncrawl import CommonCrawlBlocked
+
+        try:
+            manifest = await _build_commoncrawl(args, embed, out)
+        except CommonCrawlBlocked as e:
+            print(f"stopped: {e}. No pack was written; run the same build later.", file=sys.stderr)
+            sys.exit(3)
         print(f"built {manifest.name}: {manifest.passage_count} passages → {out}")
     elif args.pack == "devdocs":
         from sift.seeds.devdocs import build_devdocs
@@ -250,13 +254,32 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--top-k", type=int, default=200_000, help="wikipedia: number of articles")
     b.add_argument("--patterns", help="commoncrawl: patterns file")
     b.add_argument("--crawls", type=int, default=3, help="commoncrawl: newest N crawls")
-    b.add_argument("--per-pattern", type=int, default=5000, help="commoncrawl: pages per pattern")
+    b.add_argument(
+        "--per-pattern", type=positive_int, default=5000, help="commoncrawl: pages per pattern"
+    )
     b.add_argument("--workers", type=int, help="commoncrawl: ProcessPoolExecutor workers")
     b.add_argument(
         "--concurrency",
         type=int,
         default=32,
         help="commoncrawl: record fetches in flight (raise to 64 on a cloud machine)",
+    )
+    b.add_argument(
+        "--cc-source",
+        choices=["https", "s3"],
+        default="https",
+        help="commoncrawl: https (anywhere) or s3 (signed; AWS us-east-1 only)",
+    )
+    b.add_argument(
+        "--cc-rate",
+        type=positive_float,
+        help="commoncrawl: max requests/s (default 4 https, 50 s3)",
+    )
+    b.add_argument(
+        "--cc-max-wait",
+        type=non_negative_float,
+        default=20,
+        help="commoncrawl: minutes to wait out a block before stopping",
     )
     args = parser.parse_args(argv)
     asyncio.run(_build(args))

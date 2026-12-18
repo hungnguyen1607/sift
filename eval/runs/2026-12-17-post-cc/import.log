@@ -1,0 +1,259 @@
+common crawl: CC-MAIN-2026-51, CC-MAIN-2026-47, CC-MAIN-2026-43
+importing python: docs.python.org/3/*
+  fetched 25  queued 21  rejected 4 (too short 2, repetitive 2)
+  fetched 50  queued 46  rejected 4 (too short 2, repetitive 2)
+  fetched 75  queued 68  rejected 7 (too short 5, repetitive 2)
+  fetched 100  queued 90  rejected 9 (too short 7, repetitive 2)  duplicates 1
+  fetched 125  queued 110  rejected 14 (too short 11, repetitive 3)  duplicates 1
+  fetched 150  queued 132  rejected 17 (too short 14, repetitive 3)  duplicates 1
+  fetched 175  queued 154  rejected 19 (too short 16, repetitive 3)  duplicates 2
+  fetched 200  queued 174  rejected 24 (too short 20, repetitive 4)  duplicates 2
+  fetched 201  queued 175  rejected 24 (too short 20, repetitive 4)  duplicates 2
+importing mdn: developer.mozilla.org/en-US/docs/*
+  fetched 25  queued 19  rejected 6 (too short 6)
+  fetched 50  queued 30  rejected 20 (too short 20)
+  fetched 75  queued 36  rejected 39 (too short 38, boilerplate 1)
+  fetched 100  queued 47  rejected 53 (too short 52, boilerplate 1)
+  fetched 125  queued 54  rejected 71 (too short 70, boilerplate 1)
+  fetched 150  queued 67  rejected 83 (too short 82, boilerplate 1)
+  fetched 175  queued 78  rejected 97 (too short 96, boilerplate 1)
+  fetched 200  queued 94  rejected 106 (too short 105, boilerplate 1)
+  fetched 225  queued 119  rejected 106 (too short 105, boilerplate 1)
+  fetched 250  queued 143  rejected 107 (too short 106, boilerplate 1)
+  fetched 275  queued 168  rejected 107 (too short 106, boilerplate 1)
+  fetched 282  queued 175  rejected 107 (too short 106, boilerplate 1)
+importing react: react.dev/*
+  fetched 25  queued 19  rejected 6 (too short 5, repetitive 1)
+  fetched 50  queued 43  rejected 7 (too short 5, repetitive 2)
+  fetched 75  queued 68  rejected 7 (too short 5, repetitive 2)
+  fetched 100  queued 89  rejected 11 (too short 9, repetitive 2)
+  fetched 125  queued 112  rejected 13 (too short 10, repetitive 3)
+  fetched 150  queued 134  rejected 16 (too short 13, repetitive 3)
+  fetched 175  queued 158  rejected 17 (too short 14, repetitive 3)
+  fetched 193  queued 175  rejected 18 (too short 15, repetitive 3)
+importing rust: doc.rust-lang.org/stable/*
+  fetched 25  queued 15  rejected 10 (too short 10)
+  fetched 50  queued 30  rejected 20 (too short 20)
+  fetched 75  queued 34  rejected 41 (too short 41)
+  fetched 100  queued 34  rejected 66 (too short 66)
+  fetched 125  queued 34  rejected 91 (too short 91)
+  fetched 150  queued 34  rejected 116 (too short 116)
+  fetched 175  queued 34  rejected 141 (too short 141)
+  fetched 200  queued 34  rejected 166 (too short 166)
+  fetched 225  queued 34  rejected 191 (too short 191)
+  fetched 250  queued 34  rejected 216 (too short 216)
+  fetched 275  queued 34  rejected 241 (too short 241)
+  fetched 300  queued 34  rejected 266 (too short 266)
+  fetched 325  queued 34  rejected 291 (too short 291)
+  fetched 339  queued 34  rejected 305 (too short 305)
+importing rust-book: doc.rust-lang.org/book/*
+  fetched 25  queued 9  rejected 16 (too short 16)
+  fetched 50  queued 15  rejected 35 (too short 35)
+  fetched 65  queued 21  rejected 44 (too short 43, repetitive 1)
+importing go: go.dev/doc/*
+  fetched 25  queued 22  rejected 3 (too short 2, repetitive 1)
+  fetched 50  queued 44  rejected 6 (too short 5, repetitive 1)
+  fetched 60  queued 53  rejected 7 (too short 6, repetitive 1)
+importing typescript: www.typescriptlang.org/docs/*
+  fetched 25  queued 24  duplicates 1
+  fetched 50  queued 49  duplicates 1
+  fetched 75  queued 70  rejected 3 (too short 3)  duplicates 2
+  fetched 100  queued 93  rejected 3 (too short 3)  duplicates 4
+  fetched 117  queued 109  rejected 3 (too short 3)  duplicates 5
+importing nextjs: nextjs.org/docs/*
+  fetched 25  queued 18  rejected 7 (too short 7)
+  fetched 50  queued 38  rejected 12 (too short 12)
+  fetched 75  queued 58  rejected 17 (too short 17)
+  fetched 100  queued 75  rejected 23 (too short 23)  duplicates 2
+  fetched 125  queued 95  rejected 28 (too short 28)  duplicates 2
+  fetched 150  queued 111  rejected 37 (too short 37)  duplicates 2
+  fetched 175  queued 135  rejected 38 (too short 38)  duplicates 2
+  fetched 200  queued 160  rejected 38 (too short 38)  duplicates 2
+  fetched 215  queued 175  rejected 38 (too short 38)  duplicates 2
+importing vue: vuejs.org/guide/*
+  fetched 25  queued 21  duplicates 4
+  fetched 50  queued 42  duplicates 8
+  fetched 61  queued 48  duplicates 13
+importing svelte: svelte.dev/docs/*
+  fetched 25  queued 14  rejected 11 (too short 10, repetitive 1)
+  fetched 50  queued 36  rejected 14 (too short 13, repetitive 1)
+  fetched 75  queued 55  rejected 19 (too short 18, repetitive 1)  duplicates 1
+  fetched 100  queued 75  rejected 24 (too short 23, repetitive 1)  duplicates 1
+  fetched 125  queued 91  rejected 33 (too short 32, repetitive 1)  duplicates 1
+  fetched 150  queued 106  rejected 43 (too short 41, repetitive 2)  duplicates 1
+  fetched 175  queued 124  rejected 50 (too short 48, repetitive 2)  duplicates 1
+  fetched 182  queued 130  rejected 51 (too short 49, repetitive 2)  duplicates 1
+importing tailwind: tailwindcss.com/docs/*
+  fetched 25  queued 14  rejected 11 (too short 11)
+  fetched 50  queued 29  rejected 21 (too short 20, repetitive 1)
+  fetched 75  queued 50  rejected 25 (too short 24, repetitive 1)
+  fetched 100  queued 66  rejected 34 (too short 30, repetitive 3, not prose 1)
+  fetched 125  queued 84  rejected 41 (too short 37, repetitive 3, not prose 1)
+  fetched 150  queued 101  rejected 49 (too short 43, repetitive 4, not prose 2)
+  fetched 175  queued 114  rejected 61 (too short 55, repetitive 4, not prose 2)
+  fetched 192  queued 126  rejected 66 (too short 60, repetitive 4, not prose 2)
+importing node: nodejs.org/api/*
+  fetched 25  queued 19  rejected 6 (repetitive 6)
+  fetched 50  queued 40  rejected 10 (repetitive 10)
+  fetched 59  queued 47  rejected 12 (repetitive 12)
+importing django: docs.djangoproject.com/en/6.1/*
+  fetched 25  queued 21  rejected 4 (too short 4)
+  fetched 50  queued 41  rejected 9 (too short 9)
+  fetched 75  queued 65  rejected 10 (too short 10)
+  fetched 100  queued 79  rejected 21 (too short 21)
+  fetched 125  queued 95  rejected 30 (too short 30)
+  fetched 150  queued 104  rejected 46 (too short 46)
+  fetched 175  queued 112  rejected 63 (too short 63)
+  fetched 200  queued 131  rejected 69 (too short 69)
+  fetched 225  queued 155  rejected 70 (too short 70)
+  fetched 246  queued 175  rejected 71 (too short 71)
+importing flask: flask.palletsprojects.com/en/stable/*
+  fetched 25  queued 23  rejected 2 (too short 2)
+  fetched 50  queued 45  rejected 5 (too short 4, repetitive 1)
+  fetched 57  queued 52  rejected 5 (too short 4, repetitive 1)
+importing fastapi: fastapi.tiangolo.com/*
+  fetched 25  queued 23  rejected 2 (too short 1, repetitive 1)
+  fetched 50  queued 41  rejected 9 (too short 4, repetitive 4, boilerplate 1)
+  fetched 75  queued 65  rejected 10 (repetitive 5, too short 4, boilerplate 1)
+  fetched 100  queued 87  rejected 13 (repetitive 6, too short 5, boilerplate 2)
+  fetched 125  queued 109  rejected 16 (repetitive 8, too short 6, boilerplate 2)
+  fetched 150  queued 131  rejected 19 (repetitive 9, too short 8, boilerplate 2)
+  fetched 175  queued 150  rejected 25 (too short 12, repetitive 10, boilerplate 3)
+  fetched 200  queued 170  rejected 30 (too short 13, repetitive 13, boilerplate 4)
+  fetched 205  queued 175  rejected 30 (too short 13, repetitive 13, boilerplate 4)
+importing pydantic: pydantic.dev/docs/validation/latest/*
+  fetched 25  queued 17  rejected 8 (too short 5, repetitive 3)
+  fetched 50  queued 37  rejected 13 (too short 9, repetitive 3, boilerplate 1)
+  fetched 75  queued 56  rejected 19 (too short 12, repetitive 6, boilerplate 1)
+  fetched 75  queued 56  rejected 19 (too short 12, repetitive 6, boilerplate 1)
+importing sqlalchemy: docs.sqlalchemy.org/en/20/*
+  fetched 25  queued 19  rejected 6 (too short 4, repetitive 2)
+  fetched 50  queued 40  rejected 10 (too short 6, repetitive 4)
+  fetched 75  queued 60  rejected 15 (repetitive 8, too short 7)
+  fetched 100  queued 81  rejected 19 (repetitive 11, too short 8)
+  fetched 116  queued 92  rejected 24 (repetitive 13, too short 11)
+importing numpy: numpy.org/doc/stable/*
+  fetched 25  queued 21  rejected 4 (too short 4)
+  fetched 50  queued 37  rejected 13 (too short 13)
+  fetched 75  queued 52  rejected 23 (too short 23)
+  fetched 100  queued 69  rejected 31 (too short 31)
+  fetched 125  queued 83  rejected 42 (too short 42)
+  fetched 150  queued 95  rejected 55 (too short 55)
+  fetched 175  queued 113  rejected 62 (too short 62)
+  fetched 200  queued 137  rejected 63 (too short 63)
+  fetched 225  queued 153  rejected 72 (too short 72)
+  fetched 250  queued 175  rejected 75 (too short 75)
+  fetched 250  queued 175  rejected 75 (too short 75)
+importing pandas: pandas.pydata.org/docs/*
+  fetched 25  queued 11  rejected 14 (too short 14)
+  fetched 50  queued 33  rejected 17 (too short 17)
+  fetched 75  queued 53  rejected 22 (too short 22)
+  fetched 100  queued 70  rejected 30 (too short 30)
+  fetched 125  queued 94  rejected 31 (too short 31)
+  fetched 150  queued 101  rejected 49 (too short 49)
+  fetched 175  queued 114  rejected 61 (too short 61)
+  fetched 200  queued 125  rejected 75 (too short 75)
+  fetched 225  queued 140  rejected 85 (too short 85)
+  fetched 250  queued 156  rejected 94 (too short 94)
+  fetched 275  queued 167  rejected 108 (too short 108)
+  fetched 285  queued 175  rejected 110 (too short 109, not prose 1)
+importing pytorch: docs.pytorch.org/docs/stable/*
+  fetched 0  queued 0
+importing sklearn: scikit-learn.org/stable/*
+  fetched 25  queued 23  rejected 2 (too short 2)
+  fetched 50  queued 44  rejected 5 (too short 5)  duplicates 1
+  fetched 75  queued 67  rejected 7 (too short 7)  duplicates 1
+  fetched 100  queued 89  rejected 10 (too short 10)  duplicates 1
+  fetched 125  queued 112  rejected 11 (too short 11)  duplicates 2
+  fetched 150  queued 133  rejected 14 (too short 14)  duplicates 3
+  fetched 175  queued 156  rejected 16 (too short 16)  duplicates 3
+  fetched 195  queued 175  rejected 17 (too short 17)  duplicates 3
+importing postgres: www.postgresql.org/docs/current/*
+  fetched 25  queued 23  rejected 2 (too short 2)
+  fetched 50  queued 43  rejected 7 (too short 6, repetitive 1)
+  fetched 75  queued 65  rejected 10 (too short 8, repetitive 1, boilerplate 1)
+  fetched 100  queued 85  rejected 14 (too short 12, repetitive 1, boilerplate 1)  duplicates 1
+  fetched 125  queued 104  rejected 20 (too short 18, repetitive 1, boilerplate 1)  duplicates 1
+  fetched 150  queued 125  rejected 24 (too short 22, repetitive 1, boilerplate 1)  duplicates 1
+  fetched 175  queued 148  rejected 26 (too short 23, repetitive 2, boilerplate 1)  duplicates 1
+  fetched 200  queued 167  rejected 32 (too short 29, repetitive 2, boilerplate 1)  duplicates 1
+  fetched 210  queued 175  rejected 34 (too short 29, repetitive 4, boilerplate 1)  duplicates 1
+importing sqlite: sqlite.org/*
+  fetched 25  queued 17  rejected 7 (too short 6, boilerplate 1)  duplicates 1
+  fetched 50  queued 27  rejected 22 (too short 21, boilerplate 1)  duplicates 1
+  fetched 75  queued 40  rejected 31 (too short 30, boilerplate 1)  duplicates 4
+  fetched 100  queued 52  rejected 39 (too short 38, boilerplate 1)  duplicates 9
+  fetched 125  queued 71  rejected 44 (too short 43, boilerplate 1)  duplicates 10
+  fetched 150  queued 90  rejected 50 (too short 48, boilerplate 1, repetitive 1)  duplicates 10
+  fetched 175  queued 108  rejected 57 (too short 53, boilerplate 2, repetitive 2)  duplicates 10
+  fetched 200  queued 132  rejected 58 (too short 54, boilerplate 2, repetitive 2)  duplicates 10
+  fetched 225  queued 148  rejected 67 (too short 63, boilerplate 2, repetitive 2)  duplicates 10
+  fetched 250  queued 154  rejected 86 (too short 82, boilerplate 2, repetitive 2)  duplicates 10
+  fetched 275  queued 172  rejected 93 (too short 87, repetitive 4, boilerplate 2)  duplicates 10
+  fetched 278  queued 175  rejected 93 (too short 87, repetitive 4, boilerplate 2)  duplicates 10
+importing redis: redis.io/docs/latest/*
+  fetched 25  queued 19  rejected 6 (too short 6)
+  fetched 50  queued 40  rejected 10 (too short 8, not prose 1, repetitive 1)
+  fetched 61  queued 45  rejected 16 (too short 14, not prose 1, repetitive 1)
+importing kubernetes: kubernetes.io/docs/*
+common crawl: skipping kubernetes.io/docs/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping kubernetes.io/docs/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+common crawl: skipping kubernetes.io/docs/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing docker: docs.docker.com/*
+common crawl: skipping docs.docker.com/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping docs.docker.com/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing git: git-scm.com/docs/*
+common crawl: skipping docs.docker.com/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+common crawl: skipping git-scm.com/docs/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping git-scm.com/docs/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing github: docs.github.com/en/*
+common crawl: skipping git-scm.com/docs/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+common crawl: skipping docs.github.com/en/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping docs.github.com/en/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing nginx: nginx.org/en/docs/*
+common crawl: skipping docs.github.com/en/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+common crawl: skipping nginx.org/en/docs/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping nginx.org/en/docs/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+common crawl: skipping nginx.org/en/docs/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing linux-man: man7.org/linux/man-pages/*
+common crawl: skipping man7.org/linux/man-pages/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping man7.org/linux/man-pages/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+common crawl: skipping man7.org/linux/man-pages/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing kotlin: kotlinlang.org/docs/*
+common crawl: skipping kotlinlang.org/docs/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping kotlinlang.org/docs/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing rails: guides.rubyonrails.org/*
+common crawl: skipping kotlinlang.org/docs/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+common crawl: skipping guides.rubyonrails.org/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping guides.rubyonrails.org/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+common crawl: skipping guides.rubyonrails.org/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing laravel: laravel.com/framework/docs/13.x/*
+common crawl: skipping laravel.com/framework/docs/13.x/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping laravel.com/framework/docs/13.x/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing dotnet: learn.microsoft.com/en-us/dotnet/*
+common crawl: skipping laravel.com/framework/docs/13.x/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+common crawl: skipping learn.microsoft.com/en-us/dotnet/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping learn.microsoft.com/en-us/dotnet/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing fowler: martinfowler.com/*
+common crawl: skipping learn.microsoft.com/en-us/dotnet/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+common crawl: skipping martinfowler.com/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping martinfowler.com/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+importing cloudflare-blog: blog.cloudflare.com/*
+common crawl: skipping martinfowler.com/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+common crawl: skipping blog.cloudflare.com/* in CC-MAIN-2026-51: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-51/indexes/cluster.idx: HTTP 403
+common crawl: skipping blog.cloudflare.com/* in CC-MAIN-2026-47: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-47/indexes/cluster.idx: HTTP 403
+common crawl: skipping blog.cloudflare.com/* in CC-MAIN-2026-43: https://data.commoncrawl.org/cc-index/collections/CC-MAIN-2026-43/indexes/cluster.idx: HTTP 403
+  fetched 0  queued 0
+skipped records: no main content 912, fetch failed 464, index errors 36
+queued 2738 pages; the worker embeds them in the background (see `sift stats`)

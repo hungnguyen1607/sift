@@ -46,6 +46,9 @@ def _args(tmp_path, per_pattern):
         concurrency=2,
         crawls=1,
         per_pattern=per_pattern,
+        cc_source="https",
+        cc_rate=None,
+        cc_max_wait=20,
     )
 
 

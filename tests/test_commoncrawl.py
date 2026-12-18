@@ -240,6 +240,8 @@ async def test_recent_crawls_probes():
 
 
 async def test_recent_crawls_403_is_missing():
+    from .test_cc_http import S3_MISSING_XML
+
     with respx.mock(assert_all_called=False) as router:
         router.head(url__regex=rf"{D}.*").mock(
             side_effect=lambda req: (
@@ -248,6 +250,7 @@ async def test_recent_crawls_403_is_missing():
                 else httpx.Response(403)
             )
         )
+        router.get(url__regex=rf"{D}.*").mock(return_value=httpx.Response(403, text=S3_MISSING_XML))
         async with httpx.AsyncClient() as client:
             got = await recent_crawls(client, 1, today=date(2026, 12, 16), base_delay=0)
     assert got == ["CC-MAIN-2026-47"]
@@ -856,3 +859,145 @@ async def test_source_executor_and_custom_data_url():
                 src = _source(client, ["C1"], executor=pool, data_url=s3)
                 pages = [p async for p in src.crawl(["a.dev/*"])]
     assert [p.title for p in pages] == ["Via S3"]
+
+
+# ------------------------------------------- pacing and blocks (politeness P1)
+
+
+def _paced_client(t, **kw):
+    from sift.seeds.cc_http import PacedClient, Pacer
+
+    return PacedClient(pacer=Pacer(1000.0, clock=t.clock, sleep=t.sleep, **kw))
+
+
+async def test_paced_range_waits_out_a_block():
+    from .test_cc_http import BLOCK_HTML, FakeTime
+
+    t = FakeTime()
+    with respx.mock() as router:
+        route = router.get(f"{D}f").mock(
+            side_effect=[
+                httpx.Response(403, text=BLOCK_HTML),
+                httpx.Response(403, text=BLOCK_HTML),
+                httpx.Response(206, content=b"abcd"),
+            ]
+        )
+        async with _paced_client(t) as client:
+            assert await cc._range_get(client, f"{D}f", 0, 3, base_delay=0) == b"abcd"
+            assert client.pacer.stats["blocked"] == 2
+    assert route.call_count == 3
+    assert sum(t.slept) >= 60  # waited out the block pause
+
+
+async def test_paced_range_gives_up_with_blocked_error():
+    from sift.seeds.commoncrawl import CommonCrawlBlocked
+
+    from .test_cc_http import BLOCK_HTML, FakeTime
+
+    t = FakeTime()
+    with respx.mock() as router:
+        router.get(f"{D}f").mock(return_value=httpx.Response(403, text=BLOCK_HTML))
+        async with _paced_client(t, max_block_s=300) as client:
+            with pytest.raises(CommonCrawlBlocked):
+                await cc._range_get(client, f"{D}f", 0, 3, base_delay=0)
+
+
+async def test_size_403_missing_key_is_none():
+    from .test_cc_http import S3_MISSING_XML, FakeTime
+
+    t = FakeTime()
+    with respx.mock() as router:
+        router.head(f"{D}x").mock(return_value=httpx.Response(403))
+        router.get(f"{D}x").mock(return_value=httpx.Response(403, text=S3_MISSING_XML))
+        async with _paced_client(t) as client:
+            assert await cc._size(client, f"{D}x", base_delay=0) is None
+
+
+async def test_size_403_block_is_waited_out():
+    from .test_cc_http import BLOCK_HTML, FakeTime
+
+    t = FakeTime()
+    with respx.mock() as router:
+        router.head(f"{D}x").mock(
+            side_effect=[httpx.Response(403), httpx.Response(200, headers={"content-length": "7"})]
+        )
+        router.get(f"{D}x").mock(return_value=httpx.Response(403, text=BLOCK_HTML))
+        async with _paced_client(t) as client:
+            assert await cc._size(client, f"{D}x", base_delay=0) == 7
+            assert client.pacer.stats["blocked"] == 1
+
+
+# --------------------------------------------- resume and clean stop (P3)
+
+
+def test_pattern_like_and_matches():
+    from sift.seeds.commoncrawl import pattern_like, pattern_matches
+
+    assert pattern_like("docs.python.org/3/*") == "https://docs.python.org/3/%"
+    assert (
+        pattern_like("www.postgresql.org/docs/current/*") == "https://postgresql.org/docs/current/%"
+    )
+    assert pattern_like("*.rust-lang.org") == "https://%.rust-lang.org/%"
+    assert pattern_like("a.dev/__init__/*") == "https://a.dev/\\_\\_init\\_\\_/%"
+    assert pattern_matches("docs.python.org/3/*", "https://docs.python.org/3/library/asyncio.html")
+    assert not pattern_matches("docs.python.org/3/*", "https://docs.python.org/2/library/x.html")
+    assert pattern_matches(
+        "developer.mozilla.org/en-US/docs/*", "https://developer.mozilla.org/en-us/docs/Web"
+    )
+    assert pattern_matches("*.rust-lang.org", "https://doc.rust-lang.org/std")
+    assert not pattern_matches("*.rust-lang.org", "https://rust-lang.org.evil.com/x")
+
+
+async def test_source_skips_known_urls():
+    fake = FakeCC({"C1": [(f"https://a.dev/{i}", _article(f"Page {i}")) for i in range(3)]})
+    with respx.mock(assert_all_called=False) as router:
+        fake.install(router)
+        async with httpx.AsyncClient() as client:
+            src = _source(client, ["C1"])
+            src.skip_urls = {"https://a.dev/1"}
+            pages = [p async for p in src.crawl(["a.dev/*"])]
+    assert sorted(p.url for p in pages) == ["https://a.dev/0", "https://a.dev/2"]
+    assert src.stats["already indexed"] == 1
+    assert sum("crawl-data/" in name for name, _ in fake.range_calls) == 2  # 1 not downloaded
+
+
+async def test_source_stops_on_block_instead_of_skipping():
+    from sift.seeds.cc_http import PacedClient, Pacer
+    from sift.seeds.commoncrawl import CommonCrawlBlocked
+
+    from .test_cc_http import BLOCK_HTML, FakeTime
+
+    class BlockedWarcs(FakeCC):
+        def _get(self, request):
+            if "crawl-data/" in str(request.url):
+                return httpx.Response(403, text=BLOCK_HTML)
+            return super()._get(request)
+
+    t = FakeTime()
+    fake = BlockedWarcs({"C1": [("https://a.dev/1", _article("Page"))]})
+    with respx.mock(assert_all_called=False) as router:
+        fake.install(router)
+        client = PacedClient(pacer=Pacer(1000, clock=t.clock, sleep=t.sleep, max_block_s=0))
+        async with client:
+            src = _source(client, ["C1"])
+            with pytest.raises(CommonCrawlBlocked):
+                [p async for p in src.crawl(["a.dev/*"])]
+    assert src.stats["fetch failed"] == 0  # not swallowed as an ordinary failure
+
+
+async def test_index_lookup_block_stops_instead_of_skipping():
+    from sift.seeds.cc_http import PacedClient, Pacer
+    from sift.seeds.commoncrawl import CommonCrawlBlocked
+
+    from .test_cc_http import BLOCK_HTML, FakeTime
+
+    t = FakeTime()
+    with respx.mock(assert_all_called=False) as router:
+        router.head(url__regex=rf"{D}.*").mock(return_value=httpx.Response(403))
+        router.get(url__regex=rf"{D}.*").mock(return_value=httpx.Response(403, text=BLOCK_HTML))
+        client = PacedClient(pacer=Pacer(1000, clock=t.clock, sleep=t.sleep, max_block_s=0))
+        async with client:
+            src = _source(client, ["C1"])
+            with pytest.raises(CommonCrawlBlocked):
+                [p async for p in src.crawl(["a.dev/*"])]
+    assert src.stats["index errors"] == 0

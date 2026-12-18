@@ -281,6 +281,7 @@ def test_cli_crawl_needs_exactly_one_input(argv):
         ["index", "refresh"],
         ["jobs", "failed"],
         ["jobs", "retry", "--dry-run"],
+        ["find", "x"],
     ],
 )
 def test_cli_non_crawl_commands_reach_dispatch(argv, monkeypatch):
@@ -332,3 +333,67 @@ def test_env_example_documents_vector_store():
     text = (Path(__file__).parent.parent / ".env.example").read_text()
     for key in ("SIFT_VECTOR_STORE", "SIFT_QDRANT_URL", "SIFT_QDRANT_TIMEOUT"):
         assert key in text
+
+
+def test_cli_crawl_parses_politeness_options():
+    from sift.cli.sift import _parser
+
+    a = _parser().parse_args(
+        [
+            "crawl",
+            "--commoncrawl",
+            "a.dev/*",
+            "--cc-source",
+            "s3",
+            "--cc-rate",
+            "2.5",
+            "--cc-max-wait",
+            "5",
+            "--cc-refetch",
+        ]
+    )
+    assert (a.cc_source, a.cc_rate, a.cc_max_wait, a.cc_refetch) == ("s3", 2.5, 5.0, True)
+    d = _parser().parse_args(["crawl", "--commoncrawl", "a.dev/*"])
+    assert (d.cc_source, d.cc_rate, d.cc_max_wait, d.cc_refetch) == ("https", None, 20, False)
+
+
+def test_blocked_report_lists_done_and_remaining():
+    from sift.cli.sift import _blocked_report
+
+    text = _blocked_report(["python", "mdn"], ["pytorch", "sklearn"], 340, "blocked for 20 minutes")
+    assert "imported (2): python, mdn" in text
+    assert "not finished (2): pytorch, sklearn" in text
+    assert "340 pages" in text and "same command again" in text
+
+
+def test_commoncrawl_import_makes_no_requests_when_everything_is_done(capsys):
+    """A re-run where every site already has its pages must not touch Common Crawl."""
+    import asyncio
+
+    import respx
+
+    from sift.cli import sift as cli
+    from sift.config import Settings
+
+    args = cli._parser().parse_args(
+        ["crawl", "--commoncrawl", "a.dev/*", "b.dev/*", "--max-pages", "2"]
+    )
+
+    class Pool:  # every pattern already has 3 indexed pages, more than --max-pages
+        async def fetch(self, sql, *params):
+            if "FROM pages" in sql:
+                host = params[0].split("/")[2]
+                return [{"url_norm": f"https://{host}/{i}"} for i in range(3)]
+            return []  # no queued jobs
+
+    async def enqueue(kind, payload):
+        raise AssertionError("nothing should be queued")
+
+    with respx.mock(assert_all_mocked=True) as router:
+        queued = asyncio.run(cli._crawl_commoncrawl(args, Settings(), enqueue, 150, Pool()))
+        assert router.calls.call_count == 0  # not even crawl discovery
+    assert queued == 0
+    out = capsys.readouterr().out
+    assert "skipping a.dev: already has 3 pages" in out
+    assert "skipping b.dev: already has 3 pages" in out
+    assert "common crawl:" not in out
