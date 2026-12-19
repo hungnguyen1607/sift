@@ -32,6 +32,7 @@ from sift.pipeline.find.records import from_candidate, from_jsonld, normalize_re
 from sift.pipeline.find.trust import confidence, label
 from sift.pipeline.find.types import TYPES, EntityType
 from sift.pipeline.listing import _vertical_candidates
+from sift.providers.degradation import note
 
 log = logging.getLogger(__name__)
 
@@ -102,8 +103,11 @@ async def _gather(
     results = await asyncio.gather(*(coro for _, coro in jobs), return_exceptions=True)
     for (name, _), r in zip(jobs, results, strict=True):
         if isinstance(r, BaseException):
+            msg = str(r) or type(r).__name__
             stats["source_errors"] += 1
-            stats[f"err:{name}"] = str(r) or type(r).__name__
+            stats[f"err:{name}"] = msg
+            short = (getattr(r, "short", None) or msg).rstrip(":").strip() or type(r).__name__
+            note(short if short.startswith(f"{name}:") else f"{name}: {short}")
             continue
         if isinstance(r, dict):
             for src, cands in r.items():

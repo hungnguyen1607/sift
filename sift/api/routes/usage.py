@@ -15,13 +15,19 @@ async def usage(engine: EngineDep) -> dict:
 @router.get("/v1/health")
 async def health(engine: EngineDep) -> dict:
     """Which search engines are usable right now. Engines that rate-limited
-    Sift or showed a CAPTCHA are skipped until ``retry_in_s``; when most are
-    cooling, list searches come back thin (or stale) until they recover.
+    Sift or showed a CAPTCHA are skipped until ``retry_in_s``; engines that
+    answer with mostly broken, dictionary or unrelated results are cooled too
+    and are listed in ``engines_degraded``. Engines blocked from this machine
+    for a long time are listed in ``engines_unavailable`` and left out of
+    per-answer ``degraded_sources``. When most are cooling, list searches come
+    back thin (or stale) until they recover.
     ``vector_store`` says whether local vector search is available (Qdrant can
     be down while everything else works; local search then uses keywords)."""
     sx = next((p for p in engine.fallbacks if isinstance(p, SearXNGProvider)), None)
     engines = sx.health.snapshot() if sx else {}
     cooling = [n for n, e in engines.items() if e["cooling"]]
+    degraded = sx.health.degraded() if sx else []
+    unavailable = sx.health.chronic() if sx else []
     store = getattr(engine.index, "vector_store", None)
     vector_store = None
     if store is not None:
@@ -34,6 +40,8 @@ async def health(engine: EngineDep) -> dict:
     return {
         "searxng": sx is not None,
         "engines_cooling": cooling,
+        "engines_degraded": degraded,
+        "engines_unavailable": unavailable,
         "engines": engines,
         "providers": [p.name for p in engine.providers],
         "fallbacks": [p.name for p in engine.fallbacks],

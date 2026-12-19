@@ -89,6 +89,10 @@ class SearchResponse(BaseModel):
     cost_usd: float = 0.0
     timings_ms: dict[str, int] = Field(default_factory=dict)
     tokens_used: int | None = None
+    # Sources that failed, were skipped (cooling) or were retried during this
+    # search; empty when everything worked; a cached answer keeps the notes
+    # from when it was made.
+    degraded_sources: list[str] = Field(default_factory=list)
 
 
 class FindSimilarRequest(BaseModel):

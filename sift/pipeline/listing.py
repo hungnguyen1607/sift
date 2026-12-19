@@ -48,6 +48,7 @@ from sift.pipeline.verticals import (
     site_target,
     store_like,
 )
+from sift.providers.degradation import note
 
 if TYPE_CHECKING:
     from sift.api.deps import Engine
@@ -382,8 +383,11 @@ async def _vertical_candidates(
     for n, r in zip(names, results, strict=True):
         if isinstance(r, BaseException):
             log.info("vertical source %s failed: %r", n, r)
+            msg = str(r) or type(r).__name__
             if errors is not None:
-                errors[n] = str(r) or type(r).__name__
+                errors[n] = msg
+            short = (getattr(r, "short", None) or msg).rstrip(":").strip() or type(r).__name__
+            note(short if short.startswith(f"{n}:") else f"{n}: {short}")
             continue
         out[n] = r
     return out

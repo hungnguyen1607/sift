@@ -81,3 +81,18 @@ def test_cli_find_parses():
         ["find", "vegan bakeries in osaka", "--depth", "deep", "--all", "--csv", "out.csv"]
     )
     assert (a.command, a.depth, a.all, a.csv, a.type) == ("find", "deep", True, "out.csv", "auto")
+
+
+def test_find_endpoint_records_degraded_sources_from_vertical_failure():
+    class FailingProvider:
+        name = "arbeitnow"
+        rate_limit = None
+
+        async def search(self, *a, **kw):
+            raise RuntimeError("arbeitnow down")
+
+    with _client() as c:
+        c.app.state.engine.vertical_providers["arbeitnow"] = FailingProvider()
+        r = c.post("/v1/find", json={"query": "nurse vancouver", "type": "job", "depth": "quick"})
+    assert r.status_code == 200
+    assert "arbeitnow: arbeitnow down" in r.json()["stats"]["degraded_sources"]

@@ -52,6 +52,14 @@ class ProviderError(Exception):
     """A provider failed (HTTP error, bad payload, rate limited upstream)."""
 
 
+class EnginesUnavailable(ProviderError):
+    """SearXNG returned no results because engines were unavailable."""
+
+    def __init__(self, message: str, *, short: str):
+        super().__init__(message)
+        self.short = short
+
+
 class Provider(ABC):
     """A source of candidate links.
 

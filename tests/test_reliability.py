@@ -183,3 +183,187 @@ def test_empty_with_no_history_stays_empty(app_client):
 def test_health_endpoint(app_client):
     body = app_client.get("/v1/health").json()
     assert body["searxng"] is False and body["providers"] == ["wikipedia"]
+
+
+def test_health_endpoint_degraded_engines(app_client):
+    eng = app_client.app.state.engine
+    sx = SearXNGProvider(httpx.AsyncClient(), "http://searxng:8080")
+    sx.health.report_quality({"brave": ["broken"] * 25, "yahoo": ["ok"] * 25, "mwmbl": ["ok"] * 25})
+    eng.fallbacks.append(sx)
+    try:
+        body = app_client.get("/v1/health").json()
+        assert body["engines_degraded"] == ["brave"]
+        assert body["engines"]["brave"]["quality"]["window"] == 0
+        assert body["engines"]["brave"]["reason"].startswith("quality:")
+    finally:
+        eng.fallbacks.pop()
+
+
+def test_engine_quality_lines():
+    from sift.cli.sift import engine_quality_lines
+
+    assert engine_quality_lines({"engines_degraded": [], "engines": {}}) == [
+        ("engine quality", True, "no engine failing quietly")
+    ]
+    assert engine_quality_lines(
+        {
+            "engines_degraded": ["brave"],
+            "engines": {
+                "brave": {"reason": "quality: 84% broken links", "retry_in_s": 120},
+            },
+        }
+    ) == [("engine brave", False, "quality: 84% broken links, retry in 120s")]
+
+
+@respx.mock
+def test_search_degraded_thin_caches_short_without_stale_and_hits_keep_notes(app_client):
+    eng = app_client.app.state.engine
+    respx.get("http://searxng:8080/config").respond(json={"engines": []})
+    respx.get("http://searxng:8080/search").respond(500)
+    sx = SearXNGProvider(httpx.AsyncClient(), "http://searxng:8080", min_gap_s=0)
+    arb = FakeProvider(
+        "arbeitnow",
+        [Candidate("https://jobs.example/1", "Nurse at Acme", "Vancouver nurse", "arbeitnow")],
+    )
+    eng.fallbacks.append(sx)
+    eng.vertical_providers["arbeitnow"] = arb
+    try:
+        r = app_client.post(
+            "/v1/search",
+            json={"query": "nurse vancouver", "vertical": "jobs", "max_results": 20},
+        )
+        body = r.json()
+        assert len(body["results"]) == 1
+        assert any("searxng:sites" in n for n in body["degraded_sources"])
+
+        async def check_redis():
+            redis = app_client.app.state.redis
+            qkeys = await redis.keys("sift:qcache:*")
+            skeys = await redis.keys("sift:qstale:*")
+            assert len(qkeys) == 1
+            assert 0 < await redis.ttl(qkeys[0]) <= 3600
+            assert skeys == []
+
+        app_client.portal.call(check_redis)
+
+        # Cache hit returns stored degraded_sources
+        hit = app_client.post(
+            "/v1/search",
+            json={"query": "nurse vancouver", "vertical": "jobs", "max_results": 20},
+        ).json()
+        assert hit["cache_hit"] is True
+        assert hit["degraded_sources"] == body["degraded_sources"]
+    finally:
+        eng.fallbacks.pop()
+        eng.vertical_providers.pop("arbeitnow", None)
+
+
+def test_search_healthy_and_thin_healthy_cache_normally(app_client):
+    # Healthy normal search
+    body1 = app_client.post("/v1/search", json={"query": "jsonb format"}).json()
+    assert body1["degraded_sources"] == []
+
+    # Thin but healthy (max_results=20, 1 result, no notes) -> normal TTL & stale written
+    body2 = app_client.post(
+        "/v1/search", json={"query": "jsonb format thin", "max_results": 20}
+    ).json()
+    assert body2["degraded_sources"] == []
+    assert len(body2["results"]) == 1
+
+    async def check_redis():
+        redis = app_client.app.state.redis
+        qkeys = await redis.keys("sift:qcache:*")
+        skeys = await redis.keys("sift:qstale:*")
+        assert len(qkeys) == 2 and len(skeys) == 2
+        for k in qkeys:
+            assert await redis.ttl(k) > 3600
+
+    app_client.portal.call(check_redis)
+
+
+@respx.mock
+def test_search_clears_degraded_on_full_answer_and_health_has_unavailable(app_client):
+    eng = app_client.app.state.engine
+    respx.get("http://searxng:8080/config").respond(json={"engines": []})
+    sx = SearXNGProvider(httpx.AsyncClient(), "http://searxng:8080", min_gap_s=0)
+    t = [1000.0]
+    sx.health = EngineHealth(clock=lambda: t[0])
+    for _ in range(3):
+        sx.health.report([["ddg", "CAPTCHA"]])
+        t[0] += 181.0
+    sx.health.report([["ddg", "CAPTCHA"]])
+    assert sx.health.chronic() == ["ddg"]
+
+    eng.fallbacks.append(sx)
+    try:
+        # /v1/health has engines_unavailable
+        hbody = app_client.get("/v1/health").json()
+        assert hbody["engines_unavailable"] == ["ddg"]
+
+        # Full answer (max_results=5, >=3 results) with only chronic ddg -> degraded_sources == []
+        respx.get("http://searxng:8080/search").respond(
+            json={
+                "results": [
+                    {"title": f"R{i}", "url": f"https://ok.example/{i}", "engine": "yahoo"}
+                    for i in range(5)
+                ],
+                "unresponsive_engines": [["ddg", "CAPTCHA"]],
+            }
+        )
+        full = app_client.post(
+            "/v1/search", json={"query": "python full", "vertical": "web", "max_results": 5}
+        ).json()
+        assert full["degraded_sources"] == []
+
+        # Thin answer with non-chronic unresponsive engine -> one "unavailable: ..." note
+        respx.get("http://searxng:8080/search").respond(
+            json={
+                "results": [{"title": "R0", "url": "https://ok.example/0", "engine": "yahoo"}],
+                "unresponsive_engines": [["bing", "too many requests"]],
+            }
+        )
+        thin = app_client.post(
+            "/v1/search", json={"query": "python thin", "vertical": "web", "max_results": 20}
+        ).json()
+        assert thin["degraded_sources"] == ["unavailable: bing (too many requests)"]
+    finally:
+        eng.fallbacks.pop()
+
+
+@respx.mock
+def test_search_vertical_engines_unavailable_and_doubled_prefix_suppression(app_client):
+    eng = app_client.app.state.engine
+    respx.get("http://searxng:8080/config").respond(json={"engines": []})
+    respx.get("http://searxng:8080/search").respond(
+        json={"results": [], "unresponsive_engines": [["yahoo", "too many requests"]]}
+    )
+    sx = SearXNGProvider(httpx.AsyncClient(), "http://searxng:8080", min_gap_s=0)
+
+    class BrokenHNJobs:
+        name = "hn_jobs"
+        rate_limit = None
+
+        async def search(self, *a, **kw):
+            raise ProviderError("hn_jobs: ReadTimeout:")
+
+    arb = FakeProvider(
+        "arbeitnow",
+        [Candidate("https://jobs.example/1", "Nurse", "Vancouver", "arbeitnow")],
+    )
+    eng.fallbacks.append(sx)
+    eng.vertical_providers["hn_jobs"] = BrokenHNJobs()
+    eng.vertical_providers["arbeitnow"] = arb
+    try:
+        body = app_client.post(
+            "/v1/search",
+            json={"query": "nurse vancouver", "vertical": "jobs", "max_results": 20},
+        ).json()
+        ds = body["degraded_sources"]
+        assert sum(n.startswith("unavailable: ") for n in ds) == 1
+        assert "searxng:sites: no results (engines unavailable, see unavailable: note)" in ds
+        assert "hn_jobs: ReadTimeout" in ds
+        assert not any("engines unavailable: " in n for n in ds)
+    finally:
+        eng.fallbacks.pop()
+        eng.vertical_providers.pop("hn_jobs", None)
+        eng.vertical_providers.pop("arbeitnow", None)

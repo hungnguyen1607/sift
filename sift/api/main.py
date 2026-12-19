@@ -96,6 +96,9 @@ def build_providers(
                 settings.searxng_url,
                 engine_timeout=settings.searxng_engine_timeout,
                 category_engine_timeout=settings.searxng_category_engine_timeout,
+                protected_engines=[
+                    e.strip() for e in settings.site_search_engines.split(",") if e.strip()
+                ],
             )
         )
     if settings.brave_key:

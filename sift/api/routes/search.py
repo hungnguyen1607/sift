@@ -8,6 +8,7 @@ from sift.api.schemas import SearchRequest, SearchResponse, SearchResult
 from sift.pipeline.cache import QueryCache, query_cache_key
 from sift.pipeline.candidates import RRF_K, normalize_url
 from sift.pipeline.search import run_search
+from sift.providers.degradation import collect
 
 router = APIRouter(dependencies=[Depends(enforce_rate_limit)])
 # A passage ranked #1 by both the lexical and the vector ranking.
@@ -62,12 +63,25 @@ def _cached(payload: dict, t0: float) -> SearchResponse:
     return SearchResponse(**payload)
 
 
-async def _store(qcache: QueryCache, key: str, resp: SearchResponse, ttl: int, settings) -> None:
+def _thin(resp: SearchResponse, req: SearchRequest) -> bool:
+    return len(resp.results) < max(3, req.max_results // 4)
+
+
+async def _store(
+    qcache: QueryCache,
+    key: str,
+    resp: SearchResponse,
+    ttl: int,
+    settings,
+    *,
+    stale: bool = True,
+) -> None:
     if ttl != settings.query_cache_short_ttl:  # fresh-only requests stay short
         ttl = settings.vertical_cache_ttl.get(resp.vertical, ttl)
     payload = resp.model_dump(mode="json")
     await qcache.set(key, payload, ttl)
-    await qcache.set_stale(key, payload, settings.stale_cache_ttl, time.time())
+    if stale:
+        await qcache.set_stale(key, payload, settings.stale_cache_ttl, time.time())
 
 
 async def _stale_or(
@@ -84,6 +98,7 @@ async def _stale_or(
         stale_age_s=max(0, int(time.time() - made_at)),
         response_time=round(time.perf_counter() - t0, 3),
         providers_skipped={**payload.get("providers_skipped", {}), **resp.providers_skipped},
+        degraded_sources=resp.degraded_sources,
     )
     return SearchResponse(**payload)
 
@@ -124,12 +139,28 @@ async def search(req: SearchRequest, request: Request, engine: EngineDep) -> Sea
         if waited is not None:
             return _cached(waited, t0)
 
-    out = await run_search(engine, req.query, **params)
-    if req.include_answer and out.answer is None and not getattr(engine.llm, "configured", False):
-        out.providers_skipped["answer"] = "no LLM configured"
-    resp = _build_response(req, out, time.perf_counter() - t0)
+    with collect() as notes:
+        out = await run_search(engine, req.query, **params)
+        if (
+            req.include_answer
+            and out.answer is None
+            and not getattr(engine.llm, "configured", False)
+        ):
+            out.providers_skipped["answer"] = "no LLM configured"
+        resp = _build_response(req, out, time.perf_counter() - t0)
+    notes_list = list(notes)
+    has_retry = any(n.startswith(("retried", "retry failed")) for n in notes_list)
+    has_err = any(not n.startswith("unavailable: ") for n in notes_list)
+    if not _thin(resp, req) and not has_retry and not has_err:
+        notes_list = []
+    resp.degraded_sources = notes_list
     if resp.results:
-        await _store(qcache, cache_key, resp, ttl, settings)
+        if resp.degraded_sources and _thin(resp, req):
+            await _store(
+                qcache, cache_key, resp, settings.query_cache_short_ttl, settings, stale=False
+            )
+        else:
+            await _store(qcache, cache_key, resp, ttl, settings)
     else:
         resp = await _stale_or(qcache, cache_key, resp, t0)
     if is_first:

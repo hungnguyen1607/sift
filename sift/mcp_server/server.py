@@ -22,6 +22,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 
 from sift.pipeline.pack import truncate_tokens
+from sift.providers.degradation import format_note as degraded_note
 
 mcp = FastMCP(
     "sift",
@@ -79,8 +80,9 @@ async def search_impl(
     )
     resp.raise_for_status()
     data = resp.json()
+    msg = degraded_note(data.get("degraded_sources") or [])
     if not data.get("results"):
-        return "No results."
+        return f"No results.\n{msg}" if msg else "No results."
     lines = []
     for i, r in enumerate(data["results"], 1):
         lines.append(f"[{i}] {r['title']} — {r['url']} ({_date(r)})")
@@ -93,6 +95,8 @@ async def search_impl(
     if data.get("cache_hit"):
         info += " (cache hit)"
     lines.append(info)
+    if msg:
+        lines.append(msg)
     return "\n\n".join(lines)
 
 
@@ -140,6 +144,9 @@ async def find_impl(
         fields = ", ".join(f"{k}: {v}" for k, v in r["fields"].items() if v not in (None, ""))
         src = r["sources"][0] if r["sources"] else ""
         lines.append(f"[{i}] {fields} (confidence {r['confidence']}; {src})")
+    msg = degraded_note((data.get("stats") or {}).get("degraded_sources") or [])
+    if msg:
+        lines.append(msg)
     return "\n".join(lines)
 
 

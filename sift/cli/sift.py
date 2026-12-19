@@ -24,6 +24,7 @@ from sift.cli.argtypes import non_negative_float, positive_float, positive_int
 from sift.config import get_settings
 from sift.index.db import create_pool, migrate
 from sift.pipeline.candidates import domain_of
+from sift.providers.degradation import format_note
 from sift.seeds.crawler import Crawler, crawl_client
 from sift.seeds.devdocs import SOURCES
 from sift.seeds.ingest import (
@@ -706,6 +707,21 @@ def searxng_age_days(version: str, today: date) -> int | None:
     return (today - built).days
 
 
+def engine_quality_lines(health_json: dict) -> list[tuple[str, bool, str]]:
+    """Format ``/v1/health`` degraded-engine entries as doctor check tuples."""
+    degraded = health_json.get("engines_degraded") or []
+    engines = health_json.get("engines") or {}
+    if not degraded:
+        return [("engine quality", True, "no engine failing quietly")]
+    out: list[tuple[str, bool, str]] = []
+    for name in degraded:
+        info = engines.get(name) or {}
+        reason = info.get("reason") or "quality: degraded"
+        retry = info.get("retry_in_s", 0)
+        out.append((f"engine {name}", False, f"{reason}, retry in {retry}s"))
+    return out
+
+
 async def _doctor(pool, redis, http) -> None:
     ok = True
 
@@ -795,6 +811,17 @@ async def _doctor(pool, redis, http) -> None:
     else:
         check("searxng", False, "not configured (set SIFT_SEARXNG_URL)")
 
+    api_url = (os.environ.get("SIFT_URL") or "http://127.0.0.1:8000").rstrip("/")
+    try:
+        h_resp = await http.get(f"{api_url}/v1/health", timeout=3.0)
+        if h_resp.status_code == 200:
+            for label, ok, detail in engine_quality_lines(h_resp.json()):
+                check(label, ok, detail, required=False)
+        else:
+            check("engine quality", True, "API not reachable; skipped", required=False)
+    except Exception:
+        check("engine quality", True, "API not reachable; skipped", required=False)
+
     from sift.index.qdrant import make_vector_store
 
     store = make_vector_store(settings)
@@ -850,6 +877,9 @@ async def _find(args: argparse.Namespace) -> None:
             f"{st['duplicates_merged']} duplicates merged · {st['filtered_out']} filtered · "
             f"{data['response_time']}s"
         )
+        msg = format_note(st.get("degraded_sources") or [])
+        if msg:
+            print(msg)
         for i, r in enumerate(data["results"], 1):
             shown = [str(v) for v in list(r["fields"].values())[:4] if v not in (None, "")]
             print(f"[{i}] {' | '.join(shown)}  ({r['confidence_label']} {r['confidence']})")

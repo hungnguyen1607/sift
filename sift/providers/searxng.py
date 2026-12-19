@@ -1,11 +1,17 @@
 import asyncio
+import logging
 import time
-from urllib.parse import urlsplit
+from collections import defaultdict
+from collections.abc import Iterable
 
 import httpx
 
-from .base import Candidate, Provider, ProviderError, parse_ts, strip_html
-from .engine_health import EngineHealth
+from . import relevance
+from .base import Candidate, EnginesUnavailable, Provider, parse_ts, strip_html
+from .degradation import note, note_unavailable
+from .engine_health import SPECIAL_PURPOSE_ENGINES, EngineHealth
+
+log = logging.getLogger(__name__)
 
 # Sift's time_range values → SearXNG's.
 _TIME_RANGE = {
@@ -67,6 +73,9 @@ class SearXNGProvider(Provider):
     _SNIPPET_MAX = 400  # chars of result content kept as the candidate snippet
     _GRACE_S = 1.0  # extra HTTP time for SearXNG to answer after its engine cutoff
     _MAX_REPORTED_DOWN = 4  # unresponsive engines named in an error message
+    _JUDGED_CATEGORIES = frozenset({"general", "news", "it", "science"})
+    _CONFIG_TTL = 3600.0
+    _CONFIG_ERR_TTL = 300.0
 
     def __init__(
         self,
@@ -79,11 +88,12 @@ class SearXNGProvider(Provider):
         min_gap_s: float = 0.15,
         engine_timeout: float | None = 2.0,
         category_engine_timeout: float | None = 1.5,
+        protected_engines: Iterable[str] = (),
     ):
         self.client = client
         self.url = url.rstrip("/")
         self.categories = categories
-        self.health = health or EngineHealth()
+        self.health = health or EngineHealth(protected=protected_engines)
         # SearXNG's `timeout_limit`: answer with whatever engines replied by
         # then, instead of waiting ~3 s for one slow engine (Vimeo, Wikidata).
         self.engine_timeout = engine_timeout
@@ -92,6 +102,8 @@ class SearXNGProvider(Provider):
         self._slots = asyncio.Semaphore(max_in_flight)
         self._gap_lock = asyncio.Lock()
         self._last_start = 0.0
+        self._now = time.monotonic
+        self._config_cache: tuple[float, dict[str, set[str]]] | None = None
 
     async def _paced(self, coro_fn):
         async with self._slots:
@@ -118,6 +130,8 @@ class SearXNGProvider(Provider):
         http_timeout: float | None = None,
         engine_timeout: float | None = None,
         engines: str | None = None,
+        site: bool | None = None,
+        _retry: bool = False,
     ) -> list[Candidate]:
         params = {"q": query, "format": "json", "categories": categories}
         if page > 1:
@@ -127,12 +141,36 @@ class SearXNGProvider(Provider):
         engine_cutoff_s = self._engine_cutoff(categories, engine_timeout)
         if engine_cutoff_s:
             params["timeout_limit"] = engine_cutoff_s
+        targets = relevance.site_targets(query)
+        is_site = bool(targets) if site is None else site
         if engines is not None:
-            cooling = set(self.health.cooling())
-            usable = [e for e in (s.strip() for s in engines.split(",")) if e and e not in cooling]
+            skip_site = set(self.health.cooling())
+            if is_site:
+                skip_site |= set(self.health.site_unfit())
+            usable = [
+                e for e in (s.strip() for s in engines.split(",")) if e and e not in skip_site
+            ]
             if not usable:
-                raise ProviderError("no site-capable engine available (all cooling)")
+                if is_site:
+                    raise EnginesUnavailable(
+                        "no site-capable engine available (all cooling or unfit)",
+                        short="no site-capable engine available",
+                    )
+                raise EnginesUnavailable(
+                    "no engine available for retry (all cooling)",
+                    short="no engine available for retry",
+                )
             params["engines"] = ",".join(usable)
+        cooling_before = set(self.health.cooling())
+        chronic = set(self.health.chronic())
+        unavail: dict[str, str] = {}
+        if cooling_before:
+            snap = self.health.snapshot()
+            for name in sorted(cooling_before):
+                if name in chronic:
+                    continue
+                reason = (snap.get(name) or {}).get("reason") or "recent failures"
+                unavail[name] = f"cooling down ({reason})"
         skip = self.health.disabled_param(categories)
         if skip:
             params["disabled_engines"] = skip
@@ -147,17 +185,147 @@ class SearXNGProvider(Provider):
         data = await self._paced(
             lambda: self._get_json(self.client, f"{self.url}/search", params=params, **kwargs)
         )
-        self.health.report(data.get("unresponsive_engines") or [])
+        unresponsive = data.get("unresponsive_engines") or []
+        self.health.report(unresponsive)
+        for item in unresponsive:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                name, reason = str(item[0]), str(item[1])
+                if name in chronic or name in unavail:
+                    continue
+                unavail[name] = reason
+        note_unavailable(unavail)
+
+        cats = [c.strip() for c in categories.split(",") if c.strip()] or ["general"]
+        judge = not targets and all(c in self._JUDGED_CATEGORIES for c in cats)
+        words = relevance.query_words(query) if judge else []
+        definition = relevance.wants_definition(query)
+        raw_results = data.get("results") or []
+        per_engine: dict[str, list[str]] = defaultdict(list)
+        labels: list[str] = []
+        for r in raw_results:
+            url = r.get("url") or ""
+            if relevance.is_broken(url):
+                label = "broken"
+            elif relevance.is_dictionary(url) and not definition:
+                label = "dictionary"
+            elif targets:
+                label = "ok" if any(relevance.on_site(url, t) for t in targets) else "offsite"
+            elif judge and not relevance.is_related(
+                words,
+                strip_html(r.get("title")) or "",
+                strip_html(r.get("content")) or "",
+            ):
+                label = "unrelated"
+            else:
+                label = "ok"
+            labels.append(label)
+            engs = r.get("engines")
+            if isinstance(engs, list) and engs:
+                for eng in engs:
+                    if eng:
+                        per_engine[eng].append(label)
+            elif r.get("engine"):
+                per_engine[r["engine"]].append(label)
+
+        self.health.report_quality(per_engine, kind="site" if targets else "general")
+        by_cat = await self._engines_by_category()
+        if by_cat and not is_site:
+            expected: set[str] = set()
+            for c in cats:
+                expected.update(by_cat.get(c, ()))
+            expected -= cooling_before
+            if engines is not None:
+                expected &= {e.strip() for e in engines.split(",") if e.strip()}
+            unresp_names = [e[0] for e in unresponsive if e]
+            self.health.report_silent(expected, per_engine.keys(), unresponsive=unresp_names)
+
         out: list[Candidate] = []
-        for r in data.get("results", []):
+        for r, label in zip(raw_results, labels, strict=True):
+            if label == "dictionary":
+                continue
             c = self._to_candidate(r)
             if c is not None:
                 out.append(c)
             if len(out) >= limit:
                 break
-        if not out and (data.get("unresponsive_engines") or skip):
-            raise ProviderError(self._unavailable_message(data))
+
+        if not _retry and len(out) < max(3, limit // 5):
+            timed_out = self._timed_out_engines(unresponsive, engines)
+            if timed_out:
+                retried = ", ".join(sorted(timed_out))
+                note(f"retried timed-out engines: {retried}")
+                log.info("retried timed-out engines: %s", retried)
+                try:
+                    extra = await self.search_category(
+                        query,
+                        categories,
+                        limit,
+                        page=page,
+                        time_range=time_range,
+                        http_timeout=None,
+                        engine_timeout=min(2 * (engine_cutoff_s or 2.0), 4.0),
+                        engines=",".join(sorted(timed_out)),
+                        site=is_site,
+                        _retry=True,
+                    )
+                    seen_urls = {c.url for c in out}
+                    for c in extra:
+                        if c.url not in seen_urls:
+                            seen_urls.add(c.url)
+                            out.append(c)
+                            if len(out) >= limit:
+                                break
+                except Exception as e:
+                    short = getattr(e, "short", None) or str(e)
+                    note(f"retry failed: {short}")
+
+        if not out and (unresponsive or skip):
+            msg = await self._unavailable_message(data, categories)
+            short = (
+                msg.removeprefix("searxng: ")
+                if msg.startswith("searxng: no results from ")
+                else "no results (engines unavailable, see unavailable: note)"
+            )
+            raise EnginesUnavailable(msg, short=short)
         return out
+
+    def _timed_out_engines(self, unresponsive: list, engines: str | None) -> set[str]:
+        cooling_now = set(self.health.cooling())
+        allowed = (
+            {e.strip() for e in engines.split(",") if e.strip()} if engines is not None else None
+        )
+        out: set[str] = set()
+        for item in unresponsive:
+            if not isinstance(item, (list, tuple)) or len(item) < 2:
+                continue
+            name, reason = str(item[0]), str(item[1])
+            if (
+                "timeout" in reason.lower()
+                and not EngineHealth.is_block(reason)
+                and name not in cooling_now
+                and name not in SPECIAL_PURPOSE_ENGINES
+                and (allowed is None or name in allowed)
+            ):
+                out.add(name)
+        return out
+
+    async def _engines_by_category(self) -> dict[str, set[str]]:
+        now = self._now()
+        if self._config_cache is not None and now < self._config_cache[0]:
+            return self._config_cache[1]
+        try:
+            data = await self._get_json(self.client, f"{self.url}/config", timeout=3.0)
+        except Exception:
+            self._config_cache = (now + self._CONFIG_ERR_TTL, {})
+            return {}
+        by_cat: dict[str, set[str]] = defaultdict(set)
+        for item in data.get("engines") or []:
+            if item.get("enabled") and item.get("name"):
+                for cat in item.get("categories") or []:
+                    by_cat[cat].add(item["name"])
+        result = dict(by_cat)
+        self._config_cache = (now + self._CONFIG_TTL, result)
+        return result
 
     def _engine_cutoff(self, categories: str, engine_timeout: float | None) -> float | None:
         """SearXNG's ``timeout_limit``: answer with whatever engines replied by
@@ -173,10 +341,7 @@ class SearXNGProvider(Provider):
 
     def _to_candidate(self, r: dict) -> Candidate | None:
         url = r.get("url")
-        if not url:
-            return None
-        parts = urlsplit(url)
-        if parts.scheme not in ("http", "https") or not parts.hostname:
+        if not url or relevance.is_broken(url):
             return None
         return Candidate(
             url=url,
@@ -187,12 +352,27 @@ class SearXNGProvider(Provider):
             extra={k: r[k] for k in _EXTRA_KEYS if r.get(k) not in (None, "", [])},
         )
 
-    def _unavailable_message(self, data: dict) -> str:
+    async def _unavailable_message(self, data: dict, categories: str = "general") -> str:
         unresponsive = (data.get("unresponsive_engines") or [])[: self._MAX_REPORTED_DOWN]
         down = [f"{e} ({why})" for e, why in unresponsive]
-        # `e not in str(down)`: a cheap substring check so an engine that is both
-        # unresponsive now and already cooling down isn't listed twice.
-        down += [f"{e} (cooling down)" for e in self.health.cooling() if e not in str(down)]
+        by_cat = await self._engines_by_category()
+        cats = [c.strip() for c in categories.split(",") if c.strip()] or ["general"]
+        cat_engines: set[str] = set()
+        for c in cats:
+            cat_engines.update(by_cat.get(c, ()))
+        if cat_engines:
+            down += [
+                f"{e} (cooling down)"
+                for e in self.health.cooling()
+                if e in cat_engines and e not in str(down)
+            ]
+            if not down:
+                listed = ", ".join(sorted(cat_engines)[: self._MAX_REPORTED_DOWN])
+                return f"searxng: no results from {categories} engines ({listed})"
+        else:
+            # `e not in str(down)`: a cheap substring check so an engine that is both
+            # unresponsive now and already cooling down isn't listed twice.
+            down += [f"{e} (cooling down)" for e in self.health.cooling() if e not in str(down)]
         return f"searxng: no results, engines unavailable: {', '.join(down)}"
 
     async def search_pages(
