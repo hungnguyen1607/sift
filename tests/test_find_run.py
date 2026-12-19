@@ -1,5 +1,6 @@
 """run_find with a fake engine: no network."""
 
+import asyncio
 import json
 from datetime import date
 from types import SimpleNamespace
@@ -176,3 +177,71 @@ async def test_min_confidence_and_max_results(monkeypatch):
         today=TODAY,
     )
     assert strict.results == []
+
+
+async def test_stats_include_sources_and_error_messages(monkeypatch):
+    _install(
+        monkeypatch,
+        {
+            ("Recruiter Acme Berlin", "people"): [
+                _c("https://www.linkedin.com/in/a", "A - Recruiter at Acme"),
+            ],
+        },
+    )
+    out = await run_mod.run_find(
+        _engine(_Fetcher({})),
+        "recruiters @acme in berlin",
+        type_hint="person",
+        depth="quick",
+        today=TODAY,
+    )
+    assert out.stats["sources"]["src:people"] == 1
+    assert out.stats["source_error_messages"] == {}
+
+    async def err_vertical(engine, query, v, want, time_range, **kw):
+        kw["errors"]["searxng:sites"] = "boom"
+        return {}
+
+    monkeypatch.setattr(run_mod, "_vertical_candidates", err_vertical)
+    out2 = await run_mod.run_find(
+        _engine(_Fetcher({})),
+        "recruiters @acme in berlin",
+        type_hint="person",
+        depth="quick",
+        today=TODAY,
+    )
+    assert out2.stats["source_error_messages"] == {"searxng:sites": "boom"}
+
+
+async def test_per_host_concurrency_and_page_cap(monkeypatch):
+    big = [_c(f"https://www.big.example/p/{i}", f"Big {i}") for i in range(10)]
+    small = [_c(f"https://other.example/p/{i}", f"Small {i}") for i in range(2)]
+    _install(monkeypatch, {("Recruiter Acme Berlin", "people"): big + small})
+
+    in_flight: dict[str, int] = {}
+    max_in_flight: dict[str, int] = {}
+    fetched: list[str] = []
+
+    class TrackingFetcher:
+        async def fetch(self, url, **_):
+            host = "big" if "big.example" in url else "other"
+            in_flight[host] = in_flight.get(host, 0) + 1
+            max_in_flight[host] = max(max_in_flight.get(host, 0), in_flight[host])
+            try:
+                await asyncio.sleep(0.02)
+                fetched.append(url)
+                return SimpleNamespace(is_html=True, body="<p>ok</p>", url=url)
+            finally:
+                in_flight[host] -= 1
+
+    out = await run_mod.run_find(
+        _engine(TrackingFetcher()),
+        "recruiters @acme in berlin",
+        type_hint="person",
+        depth="quick",
+        today=TODAY,
+    )
+    assert max_in_flight["big"] <= 2
+    assert sum(1 for u in fetched if "big.example" in u) == 6
+    assert sum(1 for u in fetched if "other.example" in u) == 2
+    assert out.stats["pages_capped_per_site"] == 4

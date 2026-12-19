@@ -11,7 +11,9 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -692,6 +694,18 @@ async def _similar(url: str, max_results: int, live: bool, as_json: bool) -> Non
     print(f"{data['index_hits']} from the index, {data['live_hits']} live")
 
 
+def searxng_age_days(version: str, today: date) -> int | None:
+    """Days since a SearXNG version string ('YYYY.M.D+...') was built."""
+    m = re.match(r"^\s*(\d{4})\.(\d{1,2})\.(\d{1,2})\b", version or "")
+    if not m:
+        return None
+    try:
+        built = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+    return (today - built).days
+
+
 async def _doctor(pool, redis, http) -> None:
     ok = True
 
@@ -755,6 +769,27 @@ async def _doctor(pool, redis, http) -> None:
                 timeout=5.0,
             )
             check("searxng", resp.status_code == 200, f"{settings.searxng_url}")
+            if resp.status_code == 200:
+                try:
+                    cfg_resp = await http.get(f"{settings.searxng_url}/config", timeout=5.0)
+                    ver = str(cfg_resp.json().get("version") or "")
+                    age_days = searxng_age_days(ver, date.today())
+                except Exception:
+                    ver, age_days = "", None
+                if age_days is None:
+                    check("searxng version", True, "unknown", required=False)
+                else:
+                    check(
+                        "searxng version",
+                        age_days <= 14,
+                        f"{ver} ({age_days} days old)"
+                        + (
+                            ""
+                            if age_days <= 14
+                            else ": engine parsers may be broken; run scripts/update-searxng.sh"
+                        ),
+                        required=False,
+                    )
         except Exception as e:
             check("searxng", False, f"{settings.searxng_url}: {e}")
     else:

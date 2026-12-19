@@ -6,16 +6,22 @@ from result pages -> normalize -> check -> merge -> trust -> strict output.
 
 Depth sets how far it digs. quick/standard: one round. deep: up to 3 rounds.
 exhaustive: rounds continue (more variants, deeper result pages, locations
-harvested from results) until two rounds in a row add < 2 new entities."""
+harvested from results) until two rounds in a row add < 2 new entities.
+
+The network is reached through one seam, an `io` object with `gather` (search
+results for one variant) and `fetch` (one result page). LiveIO is the real
+thing; replay.RecordIO saves what LiveIO returned and replay.ReplayIO serves
+it back, so eval/find_score.py --replay scores code changes on frozen data."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
+from urllib.parse import urlsplit
 
 from sift.pipeline.candidates import normalize_url, try_provider
 from sift.pipeline.find.check import RELAXABLE, check
@@ -39,6 +45,8 @@ DEPTH = {
 }
 SATURATION_NEW = 2  # a round adding fewer new entities than this counts as "nothing new"
 VARIANT_CONCURRENCY = 2  # variants searched at once (engines behind SearXNG rate-limit)
+PER_HOST_CONCURRENCY = 2
+PER_HOST_PAGES = 6
 SAFETY_ROUNDS = 25  # exhaustive still ends eventually
 
 
@@ -66,41 +74,55 @@ async def _gather(
 ) -> list:
     """Candidates for one variant from every source of the type."""
     cfg = engine.settings
-    jobs = []
+    errs: dict[str, str] = {}
+    jobs: list[tuple[str, object]] = []
     for v in t.verticals:
         jobs.append(
-            _vertical_candidates(
-                engine,
-                variant,
-                v,
-                want,
-                None,
-                pages=pages,
-                budget_s=cfg.listing_budget,
-                raw_query=variant,
+            (
+                f"vertical:{v.name}",
+                _vertical_candidates(
+                    engine,
+                    variant,
+                    v,
+                    want,
+                    None,
+                    pages=pages,
+                    budget_s=cfg.listing_budget,
+                    errors=errs,
+                    raw_query=variant,
+                ),
             )
         )
     named = _all_providers(engine)
     for name in t.providers:
         p = named.get(name)
         if p is not None and await try_provider(engine.quota, p) is None:
-            jobs.append(asyncio.wait_for(p.search(variant, want), cfg.listing_budget))
+            jobs.append((name, asyncio.wait_for(p.search(variant, want), cfg.listing_budget)))
     found = []
-    for r in await asyncio.gather(*jobs, return_exceptions=True):
+    results = await asyncio.gather(*(coro for _, coro in jobs), return_exceptions=True)
+    for (name, _), r in zip(jobs, results, strict=True):
         if isinstance(r, BaseException):
             stats["source_errors"] += 1
+            stats[f"err:{name}"] = str(r) or type(r).__name__
             continue
         if isinstance(r, dict):
             for src, cands in r.items():
                 stats[f"from:{src}"] += len(cands)
                 found.extend(cands)
         else:
+            stats[f"from:{name}"] += len(r)
             found.extend(r)
+    for name, msg in errs.items():
+        stats[f"err:{name}"] = msg
     return found
 
 
+def _page_host(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower().removeprefix("www.")
+
+
 async def _read_pages(
-    engine,
+    io,
     t: EntityType,
     urls: list[str],
     budget_s: float,
@@ -109,15 +131,29 @@ async def _read_pages(
 ) -> list[dict]:
     """schema.org records from as many result pages as the budget allows. The
     fetcher applies robots.txt, size caps and per-host cooldowns."""
-    if engine.fetcher is None or not urls or not t.fetch_pages:
+    if not io.can_fetch or not urls or not t.fetch_pages:
         return []
+    counts: Counter[str] = Counter()
+    kept: list[str] = []
+    for u in urls:
+        h = _page_host(u)
+        if counts[h] < PER_HOST_PAGES:
+            counts[h] += 1
+            kept.append(u)
+        else:
+            stats["pages_capped_per_site"] += 1
+    urls = kept
+
     sem = asyncio.Semaphore(concurrency)
+    host_sems: dict[str, asyncio.Semaphore] = defaultdict(
+        lambda: asyncio.Semaphore(PER_HOST_CONCURRENCY)
+    )
     out: list[dict] = []
 
     async def one(url: str) -> None:
-        async with sem:
+        async with sem, host_sems[_page_host(url)]:
             try:
-                res = await engine.fetcher.fetch(url)
+                res = await io.fetch(url)
             except Exception:
                 stats["pages_unreadable"] += 1
                 return
@@ -126,12 +162,45 @@ async def _read_pages(
                 stats["pages_with_markup"] += bool(recs)
                 out.extend(recs)
 
+    if hasattr(io, "planned"):
+        io.planned(urls)  # recorder: pages the budget may cut off before they start
     tasks = [asyncio.create_task(one(u)) for u in urls]
     done, pending = await asyncio.wait(tasks, timeout=budget_s)
     for task in pending:
         task.cancel()
     stats["pages_read"] += len(done)
     return out
+
+
+class LiveIO:
+    """The real network: search results through the engine's sources, pages
+    through its fetcher (robots.txt, size caps, per-host cooldowns)."""
+
+    def __init__(self, engine):
+        self.engine = engine
+
+    @property
+    def can_fetch(self) -> bool:
+        return self.engine.fetcher is not None
+
+    async def gather(
+        self, t: EntityType, variant: str, pages: int, want: int, stats: Counter
+    ) -> list:
+        return await _gather(self.engine, t, variant, pages, want, stats)
+
+    async def fetch(self, url: str):
+        return await self.engine.fetcher.fetch(url)
+
+
+def _default_io(engine, meta: dict):
+    """LiveIO, or LiveIO wrapped in a recorder when SIFT_FIND_RECORD_DIR is set
+    (eval only: see eval/find_score.py --save-live and --replay)."""
+    record_dir = getattr(engine.settings, "find_record_dir", "") or ""
+    if record_dir:
+        from sift.pipeline.find.replay import RecordIO
+
+        return RecordIO(LiveIO(engine), record_dir, meta)
+    return LiveIO(engine)
 
 
 def _harvest_locations(records: list[dict], q: FindQuery, limit: int = 5) -> list[str]:
@@ -169,6 +238,36 @@ async def run_find(
     max_results: int | None = 25,
     min_confidence: float = 0.0,
     today: date | None = None,
+    io=None,
+) -> FindOutcome:
+    """`io` defaults to the live network (see LiveIO); tests and the replay
+    eval pass their own."""
+    meta = {
+        "query": query,
+        "type_hint": type_hint,
+        "depth": depth,
+        "today": (today or date.today()).isoformat(),
+    }
+    io = io or _default_io(engine, meta)
+    try:
+        return await _run(
+            engine, io, query, type_hint, filters, depth, max_results, min_confidence, today
+        )
+    finally:
+        if hasattr(io, "save"):
+            io.save()  # a recording is kept even when the run fails
+
+
+async def _run(
+    engine,
+    io,
+    query: str,
+    type_hint: str,
+    filters: dict | None,
+    depth: str,
+    max_results: int | None,
+    min_confidence: float,
+    today: date | None,
 ) -> FindOutcome:
     t0 = time.perf_counter()
     q = parse_query(query, type_hint=type_hint, filters=filters, today=today)
@@ -192,7 +291,7 @@ async def run_find(
 
         async def run_variant(v: str, pages: int = pages) -> list:  # bind this round's depth
             async with sem:
-                return await _gather(engine, t, v, pages, want, stats)
+                return await io.gather(t, v, pages, want, stats)
 
         batches = await asyncio.gather(*(run_variant(v) for v in todo))
         new_urls = []
@@ -204,7 +303,7 @@ async def run_find(
                 seen_urls.add(key)
                 raw.append(from_candidate(t, c))
                 new_urls.append(c.url)
-        raw.extend(await _read_pages(engine, t, new_urls, read_budget, read_conc, stats))
+        raw.extend(await _read_pages(io, t, new_urls, read_budget, read_conc, stats))
         stats["variants"] += len(todo)
 
         normalized = [normalize_record(t, r) for r in raw]
@@ -251,22 +350,29 @@ async def run_find(
     results.sort(key=lambda r: (-r["confidence"], -sum(1 for v in r["fields"].values() if v)))
     if max_results:
         results = results[:max_results]
+    replay_stats = {"replay_misses": io.misses} if hasattr(io, "misses") else {}
     return FindOutcome(
         type=t.name,
         interpreted_as=q.interpreted(),
         results=results,
-        stats={
+        stats=replay_stats
+        | {
             "depth": depth,
             "rounds": rounds,
             "variants": stats["variants"],
             "candidates": len(seen_urls),
             "pages_read": stats["pages_read"],
             "pages_with_markup": stats["pages_with_markup"],
+            "pages_capped_per_site": stats["pages_capped_per_site"],
             "entities": len(merged),
             "duplicates_merged": folded,
             "filtered_out": filtered,
             "relaxed": sorted(relaxed),
             "source_errors": stats["source_errors"],
+            "sources": {k[5:]: v for k, v in sorted(stats.items()) if k.startswith("from:")},
+            "source_error_messages": {
+                k[4:]: v for k, v in sorted(stats.items()) if k.startswith("err:")
+            },
             "time_ms": int((time.perf_counter() - t0) * 1000),
         },
     )

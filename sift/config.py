@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     #   "off" — never.
     searxng_url: str | None = None
     search_web: str = "always"
+    # Engines behind SearXNG that honour "site:" filters (checked 2026-12-19: Bing
+    # and Brave through SearXNG ignore them). Site-filtered searches use only these.
+    site_search_engines: str = "yahoo,google,duckduckgo,mojeek,startpage,qwant"
 
     # Live page fetching (per search request).
     fetch_timeout: float = 3.0
@@ -60,6 +63,9 @@ class Settings(BaseSettings):
     listing_max_results: int = 100
     listing_max_pages: int = 5  # SearXNG result pages per source
     listing_budget: float = 6.0  # seconds for each of a list vertical's sources
+    # Eval only: when set, /v1/find saves its search results and pages to this
+    # folder for `eval/find_score.py --replay` (see sift/pipeline/find/replay.py).
+    find_record_dir: str = ""
     vertical_budget: float = 4.0  # same, for the sources of news/travel (they rely on them)
     vertical_extra_budget: float = 2.5  # optional extra sources (academic, code)
 

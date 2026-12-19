@@ -354,6 +354,8 @@ async def _vertical_candidates(
             pages=pages,
             budget_s=budget_s,
             url_ok=v.url_ok,
+            plain_query=f"{query} {v.name}",
+            plain_ok=v.url_ok,
         )
     picked = pick_sites(v, raw_query or query) if v.sites else ()
     extra_providers = [*v.providers, *(n for site, n in v.site_providers if site in picked)]
@@ -398,10 +400,13 @@ async def _sites_search(
     pages: int,
     budget_s: float,
     url_ok=None,
+    plain_query: str | None = None,
+    plain_ok=None,
 ) -> list:
     """A site:-filtered web search: SearXNG first, then (only if that fails or
-    finds nothing) the first keyed web provider with quota left. Results not on
-    the requested sites are dropped: some engines ignore site: filters."""
+    finds nothing) the first keyed web provider with quota left, then one plain
+    general search filtered by ``plain_ok``. Results not on the requested sites
+    are dropped in the site:-filtered stages: some engines ignore site: filters."""
     ors = " OR ".join(f"site:{d}" for d in sites)
     q = f"{query} {ors}" if len(sites) == 1 else f"{query} ({ors})"
     found: list = []
@@ -422,10 +427,13 @@ async def _sites_search(
                 time_range=time_range,
                 budget_s=budget_s,
                 keep=keep,
+                engines=getattr(engine.settings, "site_search_engines", None),
             )
         except Exception as e:
             error = e
     found = [c for c in found if any(on_site(c.url, s) for s in sites)]
+    if found:
+        log.info("sites_search searxng:sites %r -> %d results", q, len(found))
     if not found:
         for p in engine.fallbacks:
             if p is sx or await try_provider(engine.quota, p) is not None:
@@ -440,7 +448,22 @@ async def _sites_search(
                 error = error or e
                 continue
             if found:
+                log.info("sites_search fallback:%s %r -> %d results", p.name, q, len(found))
                 break
+    if not found and sx is not None and plain_query and plain_ok is not None:
+        try:
+            plain = await sx.search_category(
+                plain_query,
+                "general",
+                want,
+                time_range=time_range,
+                http_timeout=sx.category_timeout,
+            )
+            found = [c for c in plain if plain_ok(c.url)]
+            if found:
+                log.info("sites_search plain fallback %r -> %d results", plain_query, len(found))
+        except Exception as e:
+            error = error or e
     if not found and error is not None:
         raise error
     return found

@@ -50,3 +50,39 @@ async def test_searxng_respects_limit(client):
     )
     p = SearXNGProvider(client, "http://searxng:8080")
     assert len(await p.search("q", 3)) == 3
+
+
+@respx.mock
+async def test_searxng_drops_hostless_and_non_http_urls(client):
+    respx.get("http://searxng:8080/search").respond(
+        json={
+            "results": [
+                {"title": "broken", "url": "http:///go/v1/abc", "engine": "brave"},
+                {"title": "ftp", "url": "ftp://ok.example/a", "engine": "bing"},
+                {"title": "ok", "url": "https://ok.example/a", "engine": "bing"},
+            ]
+        }
+    )
+    p = SearXNGProvider(client, "http://searxng:8080")
+    results = await p.search_category("q", "general", 10)
+    assert [r.url for r in results] == ["https://ok.example/a"]
+
+
+@respx.mock
+async def test_searxng_engines_param_skips_cooling_and_raises_when_all_cooling(client):
+    from sift.providers.base import ProviderError
+    from sift.providers.engine_health import EngineHealth
+
+    health = EngineHealth()
+    health.report([["google", "Too many requests"]])
+    route = respx.get("http://searxng:8080/search").respond(
+        json={"results": [{"title": "ok", "url": "https://ok.example/a", "engine": "yahoo"}]}
+    )
+    p = SearXNGProvider(client, "http://searxng:8080", health=health)
+    await p.search_category("q", "general", 10, engines="yahoo,google,duckduckgo")
+    assert route.calls.last.request.url.params["engines"] == "yahoo,duckduckgo"
+
+    health.report([["yahoo", "Too many requests"], ["duckduckgo", "Too many requests"]])
+    with pytest.raises(ProviderError, match="all cooling"):
+        await p.search_category("q", "general", 10, engines="yahoo,google,duckduckgo")
+    assert route.call_count == 1  # no second request sent

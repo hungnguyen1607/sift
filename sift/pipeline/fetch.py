@@ -9,7 +9,7 @@ import logging
 import time
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -44,6 +44,7 @@ _SKIP_EXT = (
 _ROBOTS_OK_TTL = 24 * 3600
 _ROBOTS_ERR_TTL = 3600
 _FAIL_TTL = 3600
+_DEAD_TTL = 24 * 3600
 # Robots files are stored with a status prefix: "A" allow-all, "D" disallow-all,
 # "R" followed by the robots.txt body.
 
@@ -187,8 +188,9 @@ class Fetcher:
     async def fetch(self, url: str, *, accept: tuple[str, ...] = ()) -> FetchResult:
         """``accept``: extra content types to allow besides HTML and text
         (e.g. a store's JSON product endpoint)."""
-        if await self._recently_failed(url):
-            raise FetchError("failed recently; skipping")
+        why = await self._recently_failed(url)
+        if why:
+            raise FetchError(f"failed recently: {why}")
         host = urlsplit(url).netloc.lower()
         if await self._host_waiting(host):
             raise FetchError("site asked us to slow down; waiting")
@@ -203,9 +205,12 @@ class Fetcher:
     async def _fetch(self, url: str, accept: tuple[str, ...] = ()) -> FetchResult:
         deadline = time.monotonic() + self.timeout
         for _ in range(self.max_redirects + 1):
+            url = _iri_to_uri(url)
             parts = urlsplit(url)
             if parts.scheme not in ("http", "https"):
                 raise FetchError(f"unsupported scheme {parts.scheme!r}")
+            if not parts.hostname:
+                raise FetchError("no host in URL")
             if parts.path.lower().endswith(_SKIP_EXT):
                 raise FetchError("not a text document")
             if not await self.robots.allowed(url):
@@ -252,6 +257,8 @@ class Fetcher:
                 raise FetchError("timeout") from e
             except httpx.HTTPError as e:
                 raise FetchError(f"{type(e).__name__}") from e
+            except (UnicodeError, ValueError) as e:
+                raise FetchError("bad url") from e
         raise FetchError("too many redirects")
 
     async def _host_waiting(self, host: str) -> bool:
@@ -270,21 +277,43 @@ class Fetcher:
         except RedisError:
             pass
 
-    async def _recently_failed(self, url: str) -> bool:
+    async def _recently_failed(self, url: str) -> str | None:
         if self.redis is None:
-            return False
+            return None
         try:
-            return bool(await self.redis.exists(self._fail_key(url)))
+            val = await self.redis.get(self._fail_key(url))
         except RedisError:
-            return False
+            return None
+        if not val:
+            return None
+        return val.decode() if isinstance(val, bytes) else str(val)
 
     async def _mark_failed(self, url: str, reason: str) -> None:
         if self.redis is None:
             return
+        ttl = _DEAD_TTL if reason in ("HTTP 404", "HTTP 410") else _FAIL_TTL
         try:
-            await self.redis.set(self._fail_key(url), reason, ex=_FAIL_TTL)
+            await self.redis.set(self._fail_key(url), reason, ex=ttl)
         except RedisError:
             pass
+
+
+def _iri_to_uri(url: str) -> str:
+    """Percent-encode non-ASCII characters (and IDNA-encode the host) so the
+    request line is plain ASCII. Already-encoded parts (%XX) are kept."""
+    p = urlsplit(url)
+    host = p.hostname or ""
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        pass  # leave as is; the request will fail as "bad url" below
+    netloc = host + (f":{p.port}" if p.port else "")
+    if p.username:
+        netloc = p.username + (f":{p.password}" if p.password else "") + "@" + netloc
+    path = quote(p.path, safe="/%:@!$&'()*+,;=~-._")
+    query = quote(p.query, safe="=&%:@!$'()*+,;/?~-._")
+    frag = quote(p.fragment, safe="%:@!$&'()*+,;=/?~-._")
+    return urlunsplit((p.scheme, netloc, path, query, frag))
 
 
 def _http_date(headers: httpx.Headers):

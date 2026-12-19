@@ -121,3 +121,61 @@ def test_retry_after_parsing():
     assert _retry_after(None) == 600
     assert _retry_after("Wed, 21 Oct 2015 07:28:00 GMT") == 60  # in the past
     assert _retry_after("soon") == 600
+
+
+@respx.mock
+async def test_fetch_rejects_hostless_url_before_robots(fetcher):
+    with respx.mock(assert_all_called=False) as rsps:
+        with pytest.raises(FetchError, match="no host in URL"):
+            await fetcher.fetch("http:///go/v1/abc")
+        assert len(rsps.calls) == 0
+
+
+@respx.mock
+async def test_iri_encodes_path_and_query_and_preserves_pct(fetcher):
+    respx.get("https://example.com/robots.txt").respond(404)
+    respx.get("https://example.com/caf%C3%A9?q=%C3%A9").respond(text="ok", headers=HTML)
+    respx.get("https://example.com/a%20b").respond(text="ok2", headers=HTML)
+    await fetcher.fetch("https://example.com/café?q=é")
+    assert str(respx.calls.last.request.url) == "https://example.com/caf%C3%A9?q=%C3%A9"
+    await fetcher.fetch("https://example.com/a%20b")
+    assert str(respx.calls.last.request.url) == "https://example.com/a%20b"
+
+
+@respx.mock
+async def test_iri_encodes_idna_host(fetcher):
+    respx.get("https://xn--bcher-kva.example/robots.txt").respond(404)
+    respx.get("https://xn--bcher-kva.example/x").respond(text="ok", headers=HTML)
+    res = await fetcher.fetch("https://bücher.example/x")
+    assert res.body == "ok"
+    assert respx.calls.last.request.url.raw_host == b"xn--bcher-kva.example"
+
+
+@respx.mock
+async def test_iri_encodes_redirect_location(fetcher):
+    respx.get("https://example.com/robots.txt").respond(404)
+    respx.get("https://example.com/start").respond(
+        302, headers=[(b"location", "/café".encode("latin-1"))]
+    )
+    respx.get("https://example.com/caf%C3%A9").respond(text="done", headers=HTML)
+    res = await fetcher.fetch("https://example.com/start")
+    assert res.body == "done"
+    assert str(respx.calls.last.request.url) == "https://example.com/caf%C3%A9"
+
+
+@respx.mock
+async def test_failed_recently_keeps_reason_and_404_has_24h_ttl(fetcher):
+    respx.get("https://a.com/robots.txt").respond(404)
+    p404 = respx.get("https://a.com/gone").respond(404)
+    respx.get("https://a.com/denied").respond(403)
+
+    with pytest.raises(FetchError, match="HTTP 404"):
+        await fetcher.fetch("https://a.com/gone")
+    with pytest.raises(FetchError, match=r"failed recently: HTTP 404"):
+        await fetcher.fetch("https://a.com/gone")
+    assert p404.call_count == 1
+    assert 86300 < await fetcher.redis.ttl(fetcher._fail_key("https://a.com/gone")) <= 86400
+
+    with pytest.raises(FetchError, match="HTTP 403"):
+        await fetcher.fetch("https://a.com/denied")
+    assert 3500 < await fetcher.redis.ttl(fetcher._fail_key("https://a.com/denied")) <= 3600

@@ -1,5 +1,6 @@
 import asyncio
 import time
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -116,6 +117,7 @@ class SearXNGProvider(Provider):
         time_range: str | None = None,
         http_timeout: float | None = None,
         engine_timeout: float | None = None,
+        engines: str | None = None,
     ) -> list[Candidate]:
         params = {"q": query, "format": "json", "categories": categories}
         if page > 1:
@@ -125,6 +127,12 @@ class SearXNGProvider(Provider):
         engine_cutoff_s = self._engine_cutoff(categories, engine_timeout)
         if engine_cutoff_s:
             params["timeout_limit"] = engine_cutoff_s
+        if engines is not None:
+            cooling = set(self.health.cooling())
+            usable = [e for e in (s.strip() for s in engines.split(",")) if e and e not in cooling]
+            if not usable:
+                raise ProviderError("no site-capable engine available (all cooling)")
+            params["engines"] = ",".join(usable)
         skip = self.health.disabled_param(categories)
         if skip:
             params["disabled_engines"] = skip
@@ -167,6 +175,9 @@ class SearXNGProvider(Provider):
         url = r.get("url")
         if not url:
             return None
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
         return Candidate(
             url=url,
             title=strip_html(r.get("title")) or url,
@@ -194,6 +205,7 @@ class SearXNGProvider(Provider):
         time_range: str | None = None,
         budget_s: float | None = None,
         keep=None,
+        engines: str | None = None,
     ) -> list[Candidate]:
         """Page through results until ``want`` distinct URLs (that pass
         ``keep``, if given), an empty or all-repeat page, or ``max_pages``.
@@ -214,6 +226,7 @@ class SearXNGProvider(Provider):
                     page=page,
                     time_range=time_range,
                     http_timeout=self.category_timeout,
+                    engines=engines,
                 )
             except Exception:
                 if out:  # keep what earlier pages found
