@@ -22,7 +22,9 @@ def variants(q: FindQuery, depth: str = "standard") -> list[str]:
         roles = q.roles or ([q.terms] if q.terms else [])
         sen = q.seniority if q.seniority not in (None, "Mid") else None
         tail = "remote" if q.remote else None
-        add(sen, roles[0] if roles else q.terms, q.company, locs[0], tail)  # as typed first
+        add(sen, roles[0] if roles else q.terms, q.topic, q.company, locs[0], tail)  # as typed
+        for c in q.companies[1:]:  # "at Stripe or Plaid": each company once
+            add(sen, roles[0] if roles else q.terms, c, locs[0], tail)
         if q.type == "person" and q.company:
             # The company's own team/people pages: high value (often schema.org Person).
             add(q.company, "team", (roles[0] if roles else None), locs[0])

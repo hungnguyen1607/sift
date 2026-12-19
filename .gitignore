@@ -10,5 +10,6 @@ htmlcov/
 
 # Local planning docs (not published)
 /plan.md
+/plan-*.md
 /roadmap.md
 /bugfix-plan.md

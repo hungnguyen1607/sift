@@ -120,6 +120,7 @@ ROLE_FAMILIES: list[list[str]] = [
 ]
 SENIORITY_WORDS = {
     "intern": "Intern",
+    "apprentice": "Apprentice",
     "internship": "Intern",
     "junior": "Junior",
     "entry level": "Junior",
@@ -135,8 +136,8 @@ SENIORITY_WORDS = {
     "chief": "C-level",
 }
 _SENIORITY_RE = re.compile(
-    r"\b(intern(?:ship)?|junior|jr\.?|entry[- ]level|mid|senior|sr\.?|snr|staff|"
-    r"principal|lead|head|director|vp|chief)\b",
+    r"\b(intern(?:ship)?s?|apprentice(?:ship)?s?|junior|jr\.?|entry[- ]level|mid|"
+    r"senior|sr\.?|snr|staff|principal|lead|head|director|vp|chief)\b",
     re.I,
 )
 _IRREGULAR_PLURALS = {"people": "person", "women": "woman", "men": "man", "staff": "staff"}
@@ -169,6 +170,8 @@ def role(v) -> str | None:
         last = words[-1]
         if last.islower() or last.istitle():
             words[-1] = singular(last)
+        elif re.fullmatch(r"[A-Z]{2,}s", last):  # "CTOs" -> "CTO"
+            words[-1] = last[:-1]
     small = {"of", "and", "for", "the", "in", "at", "to"}
     return " ".join(
         w if not w.islower() or (i and w in small) else w.capitalize() for i, w in enumerate(words)
@@ -180,6 +183,9 @@ def seniority(v) -> str | None:
     if not m:
         return None
     word = m.group(1).lower().rstrip(".")
+    for base in ("intern", "apprentice"):  # internships -> intern
+        if word.startswith(base):
+            word = base
     word = {"jr": "junior", "sr": "senior", "snr": "senior"}.get(word, word)
     return SENIORITY_WORDS.get(word.replace("-", " "), word.title())
 
@@ -191,7 +197,111 @@ def synonyms(r: str) -> list[str]:
     for family in ROLE_FAMILIES:
         if base in family or singular(base) in family:
             return [base] + [m for m in family if m != base]
+    # "python developer" isn't a family member, but its head noun is: the
+    # family is a looser fallback (check.py marks such a match role_detail=False).
+    words = base.split()
+    for i in range(1, len(words)):
+        head = " ".join(words[i:])
+        for family in ROLE_FAMILIES:
+            if head in family:
+                return [base] + [m for m in family if m != base]
     return [base]
+
+
+# Job nouns that mark a question as a people search even when no role family
+# lists them ("engineers at Apple", "CTOs of fintech startups", "doctors").
+ROLE_NOUNS = (
+    "engineer",
+    "developer",
+    "programmer",
+    "designer",
+    "manager",
+    "director",
+    "founder",
+    "cofounder",
+    "co-founder",
+    "ceo",
+    "cto",
+    "cfo",
+    "coo",
+    "cmo",
+    "vp",
+    "president",
+    "executive",
+    "officer",
+    "lawyer",
+    "attorney",
+    "doctor",
+    "physician",
+    "surgeon",
+    "nurse",
+    "pharmacist",
+    "dentist",
+    "therapist",
+    "teacher",
+    "professor",
+    "lecturer",
+    "researcher",
+    "scientist",
+    "analyst",
+    "recruiter",
+    "sourcer",
+    "journalist",
+    "reporter",
+    "editor",
+    "writer",
+    "consultant",
+    "accountant",
+    "architect",
+    "electrician",
+    "plumber",
+    "maintainer",
+    "contributor",
+    "investor",
+    "specialist",
+    "coordinator",
+    "administrator",
+    "technician",
+    "economist",
+    "photographer",
+    "marketer",
+    "salesperson",
+    "advisor",
+    "adviser",
+    "partner",
+)
+_ROLE_NOUN_RE = re.compile(r"\b(?:" + "|".join(map(re.escape, ROLE_NOUNS)) + r")s?\b", re.I)
+
+
+def has_role_noun(s: str) -> bool:
+    return _ROLE_NOUN_RE.search(s) is not None
+
+
+# ------------------------------------------------------------ word matching
+
+_STOP = {"of", "and", "the", "&", "a", "an", "for", "in", "at", "to"}
+_SUFFIXES = ("ings", "ing", "ers", "er", "ists", "ist", "isms", "ism", "es", "s")
+
+
+def stem(word: str) -> str:
+    """Crude stem for matching only: recruiters/recruiting/recruiter -> recruit."""
+    w = fold(word)
+    for suf in _SUFFIXES:
+        if w.endswith(suf) and len(w) - len(suf) >= 4:
+            return w[: -len(suf)]
+    return w
+
+
+def has_words(hay: str, phrase: str) -> bool:
+    """Every content word of `phrase` appears in `hay`, in any order, in any
+    common form: "university recruiter" matches "Recruiters, University Programs"."""
+    words = [w for w in re.findall(r"[a-z0-9+#]+", fold(phrase)) if w not in _STOP]
+    if not words:
+        return False
+    low = fold(hay)
+    return all(
+        re.search(rf"(?<![a-z0-9]){re.escape(stem(w))}[a-z]{{0,5}}(?![a-z0-9])", low) for w in words
+    )
 
 
 # ----------------------------------------------------------------- location
@@ -211,6 +321,85 @@ LOCATION_ALIASES = {
     "montréal": "Montreal",
     "remote": "Remote",
 }
+
+
+# The second half of "City, Region": kept with the city, not a second place.
+REGIONS = {
+    "france",
+    "germany",
+    "spain",
+    "italy",
+    "portugal",
+    "netherlands",
+    "belgium",
+    "switzerland",
+    "austria",
+    "ireland",
+    "uk",
+    "united kingdom",
+    "england",
+    "scotland",
+    "usa",
+    "us",
+    "united states",
+    "canada",
+    "mexico",
+    "brazil",
+    "argentina",
+    "japan",
+    "china",
+    "india",
+    "korea",
+    "south korea",
+    "australia",
+    "new zealand",
+    "kenya",
+    "nigeria",
+    "south africa",
+    "egypt",
+    "poland",
+    "sweden",
+    "norway",
+    "denmark",
+    "finland",
+    "singapore",
+    "vietnam",
+    "thailand",
+    "indonesia",
+    "philippines",
+    "ontario",
+    "quebec",
+    "british columbia",
+    "alberta",
+    "california",
+    "texas",
+    "new york",
+    "florida",
+    "washington",
+    "massachusetts",
+    "illinois",
+    "bavaria",
+}
+
+
+def split_locations(s: str) -> list[str]:
+    """ "montreal or toronto" -> 2; "Paris, France" -> 1; "New York, NY" -> 1."""
+    out: list[str] = []
+    for chunk in re.split(r"\s*(?:/|\bor\b|\band\b)\s*", s):
+        for part in chunk.split(","):
+            part = re.sub(r"^(?:in|near|around)\s+", "", part.strip(), flags=re.I)
+            if not part:
+                continue
+            is_region = part.lower() in REGIONS or re.fullmatch(r"[A-Z]{2}", part)
+            if out and is_region and "," not in out[-1]:
+                out[-1] = f"{out[-1]}, {part}"
+            else:
+                out.append(part)
+    seen: list[str] = []
+    for loc in (location(p) for p in out):
+        if loc and loc not in seen:
+            seen.append(loc)
+    return seen
 
 
 def location(v) -> str | None:
@@ -240,7 +429,7 @@ _SYMBOLS = {
 _MONEY_RE = re.compile(
     r"(?P<cur>US\$|CA\$|C\$|AU\$|A\$|\$|£|€|¥)?\s*"
     r"(?P<num>\d{1,3}(?:[,\s]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*"
-    r"(?P<mult>[kKmM])?\b\s*(?P<code>USD|CAD|EUR|GBP|AUD|JPY|CHF)?",
+    r"(?P<mult>[kKmM])?\b\s*(?:(?P<code>(?i:USD|CAD|EUR|GBP|AUD|JPY|CHF))\b)?",
 )
 
 
@@ -257,10 +446,39 @@ def money(v) -> tuple[float, str | None] | None:
     amount = float(re.sub(r"[,\s]", "", m.group("num")))
     mult = (m.group("mult") or "").lower()
     amount *= 1000 if mult == "k" else 1_000_000 if mult == "m" else 1
-    cur = m.group("code") or _SYMBOLS.get((m.group("cur") or "").lower())
+    cur = (m.group("code") or "").upper() or _SYMBOLS.get((m.group("cur") or "").lower())
     if cur is None and "€" in s:
         cur = "EUR"
     return amount, cur
+
+
+# Rough rates to USD, for "under €800" vs a price in dollars. Approximate on
+# purpose: good enough to drop a $2,000 bike, not for accounting.
+FX_TO_USD = {
+    "USD": 1.0,
+    "EUR": 1.08,
+    "GBP": 1.27,
+    "CAD": 0.73,
+    "AUD": 0.66,
+    "JPY": 0.0067,
+    "CHF": 1.13,
+    "SEK": 0.095,
+    "NOK": 0.094,
+    "DKK": 0.145,
+    "INR": 0.012,
+    "CNY": 0.14,
+    "KRW": 0.00073,
+    "MXN": 0.055,
+    "BRL": 0.19,
+}
+
+
+def convert(amount: float, src: str | None, dst: str | None) -> float | None:
+    """amount in `src` expressed in `dst`, or None when either rate is unknown."""
+    if not src or not dst:
+        return None
+    a, b = FX_TO_USD.get(src.upper()), FX_TO_USD.get(dst.upper())
+    return None if a is None or b is None else amount * a / b
 
 
 def currency(v) -> str | None:
@@ -304,6 +522,12 @@ def date_range(s: str, today: date | None = None) -> tuple[date, date, str] | No
     "next month", "this week", "in 2027", "march 2027", "this year"."""
     today = today or date.today()
     low = s.lower()
+    wk = re.search(r"\b(this|next)\s+weekend\b", low)
+    if wk:
+        sat = today + timedelta(days=(5 - today.weekday()) % 7)
+        if wk.group(1) == "next":
+            sat += timedelta(weeks=1)
+        return sat, sat + timedelta(days=1), wk.group(0)
     rel = re.search(r"\b(this|next|last)\s+(week|month|year)\b", low)
     if rel:
         which, unit = rel.groups()

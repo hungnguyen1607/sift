@@ -61,14 +61,23 @@ def source_trust(url: str, structured: bool = False) -> float:
     return WEB
 
 
-def confidence(rec: dict, matched: dict, fill: float) -> float:
+def confidence(
+    rec: dict, matched: dict, fill: float, relaxed: frozenset[str] = frozenset()
+) -> float:
     """0..1 from: best source, +0.08 per extra independent host (max +0.24),
     -0.15 per failed soft check, -0.2 if sources conflict, +0.1 x completeness."""
     sources = rec.get("_sources") or []
     best = max((source_trust(u, rec.get("_structured", False)) for u in sources), default=WEB)
     hosts = {host(u) for u in sources}
     score = best + min(0.24, 0.08 * max(0, len(hosts) - 1))
-    score -= 0.15 * sum(1 for k in ("location", "seniority", "remote") if matched.get(k) is False)
+    soft = ("location", "seniority", "remote", "role_detail", *relaxed)
+    score -= 0.15 * sum(1 for k in soft if matched.get(k) is False)
+    # The topic is what the question is about ("rust crates" for maintainers):
+    # missing it usually means the wrong sense of the role, so it costs more.
+    if matched.get("topic") is False:
+        score -= 0.3
+    if matched.get("subject") is False:  # events: not about the asked thing
+        score -= 0.3
     score -= 0.1 * sum(1 for v in matched.values() if v is None)  # couldn't check
     if rec.get("_conflicts"):
         score -= 0.2

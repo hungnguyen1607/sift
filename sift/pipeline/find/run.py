@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from sift.pipeline.candidates import normalize_url, try_provider
-from sift.pipeline.find.check import check
+from sift.pipeline.find.check import RELAXABLE, check
 from sift.pipeline.find.expand import variants
 from sift.pipeline.find.merge import merge
 from sift.pipeline.find.parse import FindQuery, parse_query
@@ -142,6 +142,23 @@ def _harvest_locations(records: list[dict], q: FindQuery, limit: int = 5) -> lis
     return [loc for loc, _ in counts.most_common(limit)]
 
 
+RELAX_MIN_CHECKED = 5
+
+
+def relax_keys(q: FindQuery, records: list[dict]) -> frozenset[str]:
+    """Parser-guessed hard keys (company, role) that reject every record they
+    could check. Such a key is more likely a misread question than a truly
+    empty answer, so it becomes soft: results come back, ranked lower, with
+    matched[key] = false showing why."""
+    out = set()
+    for key in RELAXABLE:
+        verdicts = [check(q, r)[1].get(key) for r in records]
+        checked = [v for v in verdicts if v is not None]
+        if len(checked) >= RELAX_MIN_CHECKED and not any(checked):
+            out.add(key)
+    return frozenset(out)
+
+
 async def run_find(
     engine,
     query: str,
@@ -205,15 +222,16 @@ async def run_find(
 
     normalized = [normalize_record(t, r) for r in raw]
     merged, folded = merge(t, normalized)
+    relaxed = relax_keys(q, merged)
     results, filtered = [], 0
     names = t.field_names()
     for rec in merged:
-        ok, matched, evidence = check(q, rec)
+        ok, matched, evidence = check(q, rec, soft=relaxed)
         if not ok:
             filtered += 1
             continue
         fill = sum(rec.get(f) not in (None, "", []) for f in names) / len(names)
-        score = confidence(rec, matched, fill)
+        score = confidence(rec, matched, fill, relaxed)
         if score < min_confidence:
             filtered += 1
             continue
@@ -247,6 +265,7 @@ async def run_find(
             "entities": len(merged),
             "duplicates_merged": folded,
             "filtered_out": filtered,
+            "relaxed": sorted(relaxed),
             "source_errors": stats["source_errors"],
             "time_ms": int((time.perf_counter() - t0) * 1000),
         },

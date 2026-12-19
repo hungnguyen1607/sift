@@ -27,7 +27,9 @@ _NAME_TITLE = re.compile(r"^(?P<name>[^|–—\-:]{3,60}?)\s+[-–—|:]\s+(?P<r
 _ROLE_WORDS = re.compile(
     r"\b(recruiter|engineer|developer|manager|director|founder|designer|analyst|scientist|"
     r"nurse|teacher|journalist|reporter|officer|lead|head|intern|consultant|specialist|"
-    r"inc|llc|ltd|team|careers|jobs|profile)\b",
+    r"inc|llc|ltd|team|careers|jobs|profile|maintainers?|contributors?|projects?|groups?|"
+    r"community|foundation|librar(?:y|ies)|registry|official|blog|news|meetups?|list|top|"
+    r"best|popular|startups?|companies|association|club|network)\b",
     re.I,
 )
 _NAME_PARTICLES = {"de", "da", "del", "der", "van", "von", "le", "la", "bin", "al", "di", "du"}
@@ -216,7 +218,11 @@ def from_jsonld(t: EntityType, html: str, page_url: str) -> list[dict]:
         url_field = "profile_url" if t.name == "person" else "url"
         rec.setdefault(url_field, page_url)
         rec["_url"] = rec[url_field]
-        rec["_text"] = " · ".join(str(v) for v in rec.values() if isinstance(v, str))
+        context = [node.get("category"), node.get("description")]  # "Road Bikes", ...
+        rec["_text"] = " · ".join(
+            [str(v) for v in rec.values() if isinstance(v, str)]
+            + [c[:300] for c in context if isinstance(c, str)]
+        )
         rec["_sources"] = [page_url]
         rec["_structured"] = True
         out.append(rec)

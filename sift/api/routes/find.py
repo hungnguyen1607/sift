@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sift.api.deps import EngineDep
 from sift.api.ratelimit import enforce_rate_limit
 from sift.api.schemas import FindRequest, FindResponse, FindResult
-from sift.pipeline.find.parse import UnknownType
+from sift.pipeline.find.parse import BadQuery
 from sift.pipeline.find.run import run_find
 
 router = APIRouter(dependencies=[Depends(enforce_rate_limit)])
@@ -26,7 +26,7 @@ async def find(req: FindRequest, engine: EngineDep) -> FindResponse:
             max_results=req.max_results,
             min_confidence=req.min_confidence,
         )
-    except UnknownType as e:
+    except BadQuery as e:  # unknown type, bad filter
         raise HTTPException(status_code=422, detail=str(e)) from e
     return FindResponse(
         query=req.query,
