@@ -61,6 +61,69 @@ _HOST_WAIT = "sift:hostwait:"
 _HOST_WAIT_DEFAULT = 600
 _HOST_WAIT_RANGE = (60, 3600)
 
+_SITE_FAIL = "sift:sitefail:"
+_SITE_BLOCK = "sift:siteblock:"
+SITE_FAIL_WINDOW_S = 86400
+SITE_BLOCK_THRESHOLD = 3
+SITE_BLOCK_TTL_S = 172800
+
+# Shared multi-tenant platforms: never block the whole domain for one tenant's 403s.
+_SHARED_HOSTS = frozenset(
+    {
+        "greenhouse.io",
+        "lever.co",
+        "ashbyhq.com",
+        "github.com",
+        "github.io",
+        "medium.com",
+        "substack.com",
+        "wordpress.com",
+        "blogspot.com",
+        "notion.site",
+    }
+)
+_SLD_SUFFIXES = frozenset({"co", "com", "org", "net", "ac", "gov", "edu", "ne", "or"})
+_CHALLENGE_MAX_BYTES = 60_000
+_CHALLENGE_MARKERS = (
+    "<title>just a moment...</title>",
+    "cf-browser-verification",
+    "cf_chl_",
+    "attention required! | cloudflare",
+    "captcha-delivery.com",
+    "px-captcha",
+    "_incapsula_resource",
+)
+
+
+def site_key(host: str) -> str:
+    """Registrable site key for a host (or full host for shared multi-tenant platforms)."""
+    h = host.strip().lower().split(":", 1)[0].rstrip(".")
+    if h.startswith("www."):
+        h = h[4:]
+    if not h:
+        return ""
+    if h in _SHARED_HOSTS or any(h.endswith("." + sh) for sh in _SHARED_HOSTS):
+        return h
+    labels = h.split(".")
+    if len(labels) <= 2:
+        return h
+    if len(labels[-1]) == 2 and labels[-2] in _SLD_SUFFIXES:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def _is_bot_challenge(body: str, size_bytes: int) -> bool:
+    if size_bytes >= _CHALLENGE_MAX_BYTES:
+        return False
+    low = body.lower()
+    if any(m in low for m in _CHALLENGE_MARKERS):
+        return True
+    return "<title>access denied</title>" in low and "reference #" in low
+
+
+def _is_site_block_reason(reason: str) -> bool:
+    return reason in ("HTTP 401", "HTTP 403", "HTTP 451", "bot challenge")
+
 
 def _retry_after(value: str | None) -> int:
     lo, hi = _HOST_WAIT_RANGE
@@ -105,6 +168,23 @@ class RobotsCache:
         parts = urlsplit(url)
         origin = f"{parts.scheme}://{parts.netloc}"
         rules = await self._rules(origin)
+        if isinstance(rules, bool):
+            return rules
+        return rules.can_fetch(ROBOTS_TOKEN, url)
+
+    async def known_allowed(self, url: str) -> bool | None:
+        """Cache-only robots.txt check; returns None if not cached (no network)."""
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        hit = self._mem.get(origin)
+        if hit and hit[0] > time.monotonic():
+            rules = hit[1]
+        else:
+            raw = await self._redis_get(origin)
+            if raw is None:
+                return None
+            rules = self._parse(raw)
+            self._mem[origin] = (time.monotonic() + min(_ROBOTS_OK_TTL, 600), rules)
         if isinstance(rules, bool):
             return rules
         return rules.can_fetch(ROBOTS_TOKEN, url)
@@ -173,34 +253,65 @@ class Fetcher:
         timeout: float = 3.0,
         max_bytes: int = 3_000_000,
         max_redirects: int = 5,
+        site_block_threshold: int = SITE_BLOCK_THRESHOLD,
+        site_fail_window_s: int = SITE_FAIL_WINDOW_S,
+        site_block_ttl_s: int = SITE_BLOCK_TTL_S,
     ):
         self.client = client
         self.redis = redis
         self.timeout = timeout
         self.max_bytes = max_bytes
         self.max_redirects = max_redirects
+        self.site_block_threshold = site_block_threshold
+        self.site_fail_window_s = site_fail_window_s
+        self.site_block_ttl_s = site_block_ttl_s
         self.robots = RobotsCache(client, redis)
 
     @staticmethod
     def _fail_key(url: str) -> str:
         return "sift:fetchfail:" + hashlib.sha1(url.encode()).hexdigest()
 
+    async def skip_reason(self, url: str) -> str | None:
+        """Cache-only check for whether ``url`` is already known to be unreadable."""
+        parts = urlsplit(url)
+        host = parts.netloc.lower()
+        site = site_key(parts.hostname or "")
+        if self.site_block_threshold > 0 and site and await self._site_blocked(site):
+            return "blocked site"
+        if await self.robots.known_allowed(url) is False:
+            return "robots.txt"
+        if await self._recently_failed(url):
+            return "failed recently"
+        if await self._host_waiting(host):
+            return "site waiting"
+        return None
+
     async def fetch(self, url: str, *, accept: tuple[str, ...] = ()) -> FetchResult:
         """``accept``: extra content types to allow besides HTML and text
         (e.g. a store's JSON product endpoint)."""
+        host = urlsplit(url).netloc.lower()
+        site = site_key(urlsplit(url).hostname or "")
+        if self.site_block_threshold > 0 and site:
+            block_reason = await self._site_blocked(site)
+            if block_reason:
+                raise FetchError(f"site blocks automated reading: {block_reason}")
         why = await self._recently_failed(url)
         if why:
             raise FetchError(f"failed recently: {why}")
-        host = urlsplit(url).netloc.lower()
         if await self._host_waiting(host):
             raise FetchError("site asked us to slow down; waiting")
         try:
-            return await self._fetch(url, accept)
+            res = await self._fetch(url, accept)
         except FetchError as e:
             await self._mark_failed(url, str(e))
             if e.retry_after is not None:  # 429/503: back off the whole site
                 await self._wait_host(host, e.retry_after)
+            elif self.site_block_threshold > 0 and site and _is_site_block_reason(str(e)):
+                await self._record_site_fail(site, str(e))
             raise
+        if site:
+            await self._clear_site_fail(site)
+        return res
 
     async def _fetch(self, url: str, accept: tuple[str, ...] = ()) -> FetchResult:
         deadline = time.monotonic() + self.timeout
@@ -252,6 +363,8 @@ class Fetcher:
                             raise FetchError("page too large")
                         chunks.append(part)
                     body = b"".join(chunks).decode(resp.encoding or "utf-8", errors="replace")
+                    if _is_bot_challenge(body, size):
+                        raise FetchError("bot challenge")
                     return FetchResult(url, body, ctype, _http_date(resp.headers))
             except httpx.TimeoutException as e:
                 raise FetchError("timeout") from e
@@ -296,6 +409,55 @@ class Fetcher:
             await self.redis.set(self._fail_key(url), reason, ex=ttl)
         except RedisError:
             pass
+
+    async def _site_blocked(self, site: str) -> str | None:
+        if self.redis is None or not site:
+            return None
+        try:
+            val = await self.redis.get(_SITE_BLOCK + site)
+        except RedisError:
+            return None
+        if not val:
+            return None
+        return val.decode() if isinstance(val, bytes) else str(val)
+
+    async def _record_site_fail(self, site: str, reason: str) -> None:
+        if self.redis is None or not site:
+            return
+        key = _SITE_FAIL + site
+        try:
+            n = await self.redis.incr(key)
+            if n == 1:
+                await self.redis.expire(key, self.site_fail_window_s)
+            if n >= self.site_block_threshold:
+                await self.redis.set(_SITE_BLOCK + site, reason, ex=self.site_block_ttl_s)
+        except RedisError:
+            pass
+
+    async def _clear_site_fail(self, site: str) -> None:
+        if self.redis is None or not site:
+            return
+        try:
+            await self.redis.delete(_SITE_FAIL + site)
+        except RedisError:
+            pass
+
+    async def blocked_sites(self, limit: int = 50) -> list[dict]:
+        if self.redis is None:
+            return []
+        out: list[dict] = []
+        try:
+            async for raw_key in self.redis.scan_iter(match=f"{_SITE_BLOCK}*"):
+                key = raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key)
+                site = key.removeprefix(_SITE_BLOCK)
+                val = await self.redis.get(raw_key)
+                ttl = await self.redis.ttl(raw_key)
+                reason = val.decode() if isinstance(val, bytes) else str(val or "")
+                out.append({"site": site, "reason": reason, "retry_in_s": max(0, int(ttl))})
+        except RedisError:
+            return []
+        out.sort(key=lambda d: d["site"])
+        return out[:limit]
 
 
 def _iri_to_uri(url: str) -> str:

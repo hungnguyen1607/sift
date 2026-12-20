@@ -1,0 +1,473 @@
+{
+    "searxng": true,
+    "engines_cooling": [
+        "bing",
+        "duckduckgo",
+        "google cse",
+        "mojeek",
+        "pubmed"
+    ],
+    "engines_degraded": [
+        "bing"
+    ],
+    "engines_unavailable": [],
+    "engines": {
+        "arxiv": {
+            "cooling": false,
+            "chronic": false,
+            "retry_in_s": 0,
+            "strikes": 0,
+            "block_strikes_1h": 0,
+            "reason": "",
+            "quality": {
+                "window": 40,
+                "ok": 40,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": 0.0,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "bing": {
+            "cooling": true,
+            "chronic": false,
+            "retry_in_s": 101,
+            "strikes": 2,
+            "block_strikes_1h": 0,
+            "reason": "quality: 100% unrelated results",
+            "quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "duckduckgo": {
+            "cooling": true,
+            "chronic": false,
+            "retry_in_s": 60,
+            "strikes": 2,
+            "block_strikes_1h": 2,
+            "reason": "CAPTCHA",
+            "quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "europepmc": {
+            "cooling": false,
+            "chronic": false,
+            "retry_in_s": 0,
+            "strikes": 0,
+            "block_strikes_1h": 0,
+            "reason": "",
+            "quality": {
+                "window": 40,
+                "ok": 31,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 9,
+                "bad_share": 0.23,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "google": {
+            "cooling": false,
+            "chronic": false,
+            "retry_in_s": 0,
+            "strikes": 1,
+            "block_strikes_1h": 1,
+            "reason": "access denied",
+            "quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "google cse": {
+            "cooling": true,
+            "chronic": false,
+            "retry_in_s": 60,
+            "strikes": 2,
+            "block_strikes_1h": 2,
+            "reason": "too many requests",
+            "quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "google scholar": {
+            "cooling": false,
+            "chronic": false,
+            "retry_in_s": 0,
+            "strikes": 0,
+            "block_strikes_1h": 0,
+            "reason": "Suspended: unexpected crash",
+            "quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "mojeek": {
+            "cooling": true,
+            "chronic": false,
+            "retry_in_s": 60,
+            "strikes": 2,
+            "block_strikes_1h": 2,
+            "reason": "access denied",
+            "quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "mwmbl": {
+            "cooling": false,
+            "chronic": false,
+            "retry_in_s": 0,
+            "strikes": 0,
+            "block_strikes_1h": 0,
+            "reason": "Suspended: timeout",
+            "quality": {
+                "window": 40,
+                "ok": 40,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": 0.0,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "openairepublications": {
+            "cooling": false,
+            "chronic": false,
+            "retry_in_s": 0,
+            "strikes": 0,
+            "block_strikes_1h": 0,
+            "reason": "",
+            "quality": {
+                "window": 31,
+                "ok": 31,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": 0.0,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "pubmed": {
+            "cooling": true,
+            "chronic": false,
+            "retry_in_s": 69,
+            "strikes": 1,
+            "block_strikes_1h": 1,
+            "reason": "too many requests",
+            "quality": {
+                "window": 20,
+                "ok": 17,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 3,
+                "bad_share": 0.15,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "qwant": {
+            "cooling": false,
+            "chronic": false,
+            "retry_in_s": 0,
+            "strikes": 1,
+            "block_strikes_1h": 1,
+            "reason": "access denied",
+            "quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "semantic scholar": {
+            "cooling": false,
+            "chronic": false,
+            "retry_in_s": 0,
+            "strikes": 0,
+            "block_strikes_1h": 0,
+            "reason": "",
+            "quality": {
+                "window": 40,
+                "ok": 40,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": 0.0,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 0,
+                "ok": 0,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": null,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        },
+        "yahoo": {
+            "cooling": false,
+            "chronic": false,
+            "retry_in_s": 0,
+            "strikes": 0,
+            "block_strikes_1h": 0,
+            "reason": "",
+            "quality": {
+                "window": 40,
+                "ok": 40,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": 0.0,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0
+            },
+            "site_quality": {
+                "window": 40,
+                "ok": 40,
+                "broken": 0,
+                "dictionary": 0,
+                "unrelated": 0,
+                "bad_share": 0.0,
+                "silent_streak": 0,
+                "quality_skipped_last_resort": 0,
+                "offsite": 0
+            },
+            "site_unfit": false,
+            "site_retry_in_s": 0
+        }
+    },
+    "providers": [
+        "wikipedia",
+        "stackexchange",
+        "hn",
+        "marginalia",
+        "openalex",
+        "arxiv"
+    ],
+    "fallbacks": [
+        "searxng"
+    ],
+    "vertical_providers": [
+        "arbeitnow",
+        "github_users",
+        "hn",
+        "hn_jobs",
+        "wikivoyage"
+    ],
+    "vector_store": {
+        "backend": "pgvector",
+        "status": "ok",
+        "error": null
+    }
+}

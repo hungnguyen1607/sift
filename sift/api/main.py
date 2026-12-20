@@ -12,8 +12,9 @@ from redis.asyncio import Redis
 from sift.api.auth import KeyStore
 from sift.api.deps import Engine
 from sift.api.ratelimit import RateLimiter
-from sift.api.routes import extract, find, search, similar, usage, verify
+from sift.api.routes import entities, extract, find, search, similar, usage, verify
 from sift.config import Settings, get_settings
+from sift.entities.store import EntityStore
 from sift.index.db import create_pool, migrate
 from sift.index.maintenance import check_vector_setup
 from sift.index.qdrant import make_vector_store, start_vector_store
@@ -42,6 +43,7 @@ from sift.providers import (
     WikipediaProvider,
     WikivoyageProvider,
 )
+from sift.providers.ats import AtsBoards, AtsClient
 from sift.worker import queue
 
 log = logging.getLogger("sift")
@@ -156,7 +158,13 @@ async def default_lifespan(app: FastAPI):
         vertical_providers=vertical_providers,
         quota=QuotaManager(redis, {p.name: (p.cap, p.period) for p in all_providers}),
         fetcher=Fetcher(
-            http, redis, timeout=settings.fetch_timeout, max_bytes=settings.fetch_max_bytes
+            http,
+            redis,
+            timeout=settings.fetch_timeout,
+            max_bytes=settings.fetch_max_bytes,
+            site_block_threshold=settings.site_block_threshold,
+            site_fail_window_s=settings.site_fail_window_s,
+            site_block_ttl_s=settings.site_block_ttl_s,
         ),
         embedder=embedder,
         index=LocalIndex(pool, vector_store=vector_store),
@@ -171,6 +179,13 @@ async def default_lifespan(app: FastAPI):
             settings.llm_timeout,
         ),
         vertical_knn=vertical_knn,
+        entity_store=(
+            EntityStore(pool, min_confidence=settings.entity_store_min_confidence)
+            if settings.entity_store
+            else None
+        ),
+        ats_client=AtsClient(http, redis, settings) if settings.ats_enabled else None,
+        ats_boards=AtsBoards(pool) if settings.ats_enabled else None,
     )
     app.state.redis = redis
     app.state.key_store = KeyStore(pool, ttl=settings.key_cache_ttl)
@@ -205,6 +220,7 @@ def create_app(lifespan: Callable = default_lifespan) -> FastAPI:
     app.include_router(usage.router)
     app.include_router(verify.router)
     app.include_router(find.router)
+    app.include_router(entities.router)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict:

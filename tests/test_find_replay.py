@@ -361,3 +361,113 @@ async def test_replay_with_read_budget_cutoff_has_zero_misses(monkeypatch, tmp_p
     )
     assert io.misses == 0
     assert rep.results == live.results
+
+
+async def test_replay_readable_preserves_old_captures_and_records_skipped(monkeypatch, tmp_path):
+    u1, u2 = "https://acme.com/ok", "https://acme.com/blocked"
+    _install(
+        monkeypatch,
+        {("Recruiter Acme Berlin", "people"): [_c(u1, "Ada"), _c(u2, "Bob")]},
+    )
+
+    class SkipFetcher:
+        async def skip_reason(self, url):
+            return "robots.txt" if url == u2 else None
+
+        async def fetch(self, url, **_):
+            return SimpleNamespace(url=url, body=TEAM_PAGE, is_html=True, content_type="text/html")
+
+    eng = _engine(SkipFetcher())
+    eng.settings.find_record_dir = str(tmp_path)
+    live = await run_mod.run_find(eng, QUERY, type_hint="person", depth="quick", today=TODAY)
+    assert live.stats["pages_skipped"] == 1
+    assert live.stats["pages_skipped_by_reason"] == {"robots.txt": 1}
+
+    [cap] = load_captures(tmp_path).values()
+    assert cap["skipped"] == {u2: "robots.txt"}
+
+    _no_live_gather(monkeypatch)
+    io = ReplayIO(cap)
+    rep = await run_mod.run_find(
+        _engine(_Fetcher({})), QUERY, type_hint="person", depth="quick", today=TODAY, io=io
+    )
+    assert io.misses == 0
+    assert rep.stats["pages_skipped"] == 1
+
+    # Old capture without "skipped" keeps every URL unchanged
+    old_cap = {k: v for k, v in cap.items() if k != "skipped"}
+    old_cap["pages"][u2] = {"error": True, "reason": "disallowed by robots.txt"}
+    io_old = ReplayIO(old_cap)
+    rep_old = await run_mod.run_find(
+        _engine(_Fetcher({})), QUERY, type_hint="person", depth="quick", today=TODAY, io=io_old
+    )
+    assert io_old.misses == 0
+    assert rep_old.stats["pages_skipped"] == 0
+
+
+async def test_replay_ats_records_and_preserves_old_captures(monkeypatch, tmp_path):
+    from sift.pipeline.find.replay import RecordIO
+    from sift.providers.ats import to_candidate
+
+    cand = to_candidate(
+        {
+            "title": "Software Engineer",
+            "company": "Helsing",
+            "location": "Munich",
+            "remote": None,
+            "employment_type": "Full-time",
+            "posted": "2026-12-20",
+            "url": "https://job-boards.greenhouse.io/helsing/jobs/99",
+            "department": "Engineering",
+            "ats_id": "99",
+        },
+        "greenhouse",
+    )
+
+    seen_from = []
+
+    class InnerIO:
+        can_fetch = False
+
+        async def ats(self, company, company_from=None):
+            seen_from.append(company_from)
+            return [cand], {"boards": 1, "jobs": 1, "errors": []}
+
+        async def gather(self, t, variant, pages, want, stats):
+            return []
+
+    meta = {"query": "jobs at Helsing", "type_hint": "job", "depth": "quick", "today": str(TODAY)}
+    rec = RecordIO(InnerIO(), tmp_path, meta)
+    out = await run_mod.run_find(
+        _engine(_Fetcher({})),
+        "jobs at Helsing",
+        type_hint="job",
+        depth="quick",
+        today=TODAY,
+        io=rec,
+    )
+    assert out.stats["ats"]["jobs"] == 1
+    assert seen_from == ["text"]
+    [cap] = load_captures(tmp_path).values()
+    assert "Helsing" in cap["ats"]
+
+    _no_live_gather(monkeypatch)
+    io = ReplayIO(cap)
+    rep = await run_mod.run_find(
+        _engine(_Fetcher({})), "jobs at Helsing", type_hint="job", depth="quick", today=TODAY, io=io
+    )
+    assert io.misses == 0
+    assert rep.stats["ats"]["jobs"] == 1
+    assert rep.results == out.results
+
+    old_cap = {k: v for k, v in cap.items() if k != "ats"}
+    io_old = ReplayIO(old_cap)
+    rep_old = await run_mod.run_find(
+        _engine(_Fetcher({})),
+        "jobs at Helsing",
+        type_hint="job",
+        depth="quick",
+        today=TODAY,
+        io=io_old,
+    )
+    assert rep_old.stats["ats"] == {}

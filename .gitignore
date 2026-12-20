@@ -15,4 +15,9 @@ htmlcov/
 /plan.md
 /plan-*.md
 /roadmap.md
+/roadmap-*.md
 /bugfix-plan.md
+
+# Generated reports from local plans (not published)
+/eval/runs/*-REPORT.md
+/eval/runs/*-source-health.md

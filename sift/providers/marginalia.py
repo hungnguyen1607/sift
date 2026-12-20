@@ -1,6 +1,6 @@
 import httpx
 
-from .base import Candidate, Provider, ProviderError, strip_html
+from .base import Candidate, Provider, ProviderError, error_text, strip_html
 
 
 class MarginaliaProvider(Provider):
@@ -27,7 +27,7 @@ class MarginaliaProvider(Provider):
                 headers={"API-Key": self.key},
             )
         except httpx.HTTPError as e:
-            raise ProviderError(f"marginalia: {type(e).__name__}: {e}") from e
+            raise ProviderError(error_text(self.name, e)) from e
         if resp.status_code == 429 or "limit exceeded" in resp.text[:100].lower():
             raise ProviderError("marginalia: rate limited upstream")
         if resp.status_code >= 400:

@@ -24,6 +24,7 @@ from datetime import date
 from urllib.parse import urlsplit
 
 from sift.pipeline.candidates import normalize_url, try_provider
+from sift.pipeline.fetch import site_key
 from sift.pipeline.find.check import RELAXABLE, check
 from sift.pipeline.find.expand import variants
 from sift.pipeline.find.merge import merge
@@ -32,6 +33,7 @@ from sift.pipeline.find.records import from_candidate, from_jsonld, normalize_re
 from sift.pipeline.find.trust import confidence, label
 from sift.pipeline.find.types import TYPES, EntityType
 from sift.pipeline.listing import _vertical_candidates
+from sift.providers.ats import board_from_url
 from sift.providers.degradation import note
 
 log = logging.getLogger(__name__)
@@ -106,7 +108,9 @@ async def _gather(
             msg = str(r) or type(r).__name__
             stats["source_errors"] += 1
             stats[f"err:{name}"] = msg
-            short = (getattr(r, "short", None) or msg).rstrip(":").strip() or type(r).__name__
+            short = (getattr(r, "short", None) or msg).strip().rstrip(":").strip() or type(
+                r
+            ).__name__
             note(short if short.startswith(f"{name}:") else f"{name}: {short}")
             continue
         if isinstance(r, dict):
@@ -137,10 +141,17 @@ async def _read_pages(
     fetcher applies robots.txt, size caps and per-host cooldowns."""
     if not io.can_fetch or not urls or not t.fetch_pages:
         return []
+    if hasattr(io, "readable"):
+        urls, skipped = await io.readable(urls)
+        stats["pages_skipped"] += len(skipped)
+        for reason in skipped.values():
+            stats[f"skip:{reason}"] += 1
+        if not urls:
+            return []
     counts: Counter[str] = Counter()
     kept: list[str] = []
     for u in urls:
-        h = _page_host(u)
+        h = site_key(urlsplit(u).hostname or "") or _page_host(u)
         if counts[h] < PER_HOST_PAGES:
             counts[h] += 1
             kept.append(u)
@@ -155,7 +166,8 @@ async def _read_pages(
     out: list[dict] = []
 
     async def one(url: str) -> None:
-        async with sem, host_sems[_page_host(url)]:
+        h = site_key(urlsplit(url).hostname or "") or _page_host(url)
+        async with sem, host_sems[h]:
             try:
                 res = await io.fetch(url)
             except Exception:
@@ -191,6 +203,67 @@ class LiveIO:
         self, t: EntityType, variant: str, pages: int, want: int, stats: Counter
     ) -> list:
         return await _gather(self.engine, t, variant, pages, want, stats)
+
+    async def readable(self, urls: list[str]) -> tuple[list[str], dict[str, str]]:
+        fetcher = self.engine.fetcher
+        if fetcher is None or not urls or not hasattr(fetcher, "skip_reason"):
+            return list(urls), {}
+        reasons = await asyncio.gather(*(fetcher.skip_reason(u) for u in urls))
+        kept: list[str] = []
+        skipped: dict[str, str] = {}
+        for u, reason in zip(urls, reasons, strict=True):
+            if reason is None:
+                kept.append(u)
+            else:
+                skipped[u] = reason
+        return kept, skipped
+
+    async def ats(self, company: str, company_from: str | None = None) -> tuple[list, dict]:
+        client = getattr(self.engine, "ats_client", None)
+        boards_reg = getattr(self.engine, "ats_boards", None)
+        if client is None or boards_reg is None:
+            return [], {}
+        from sift.providers.ats import discover_boards, drop_mirror_boards, to_candidate
+
+        s = self.engine.settings
+        limit = int(getattr(s, "ats_max_boards_per_query", 3))
+        boards = await boards_reg.for_company(company, limit)
+        results = await asyncio.gather(
+            *(client.fetch_board(b, company_hint=stored or company) for b, stored in boards)
+        )
+        got, errors, dead = [], [], []
+        for (board, _stored), r in zip(boards, results, strict=True):
+            if r.missing:
+                await boards_reg.mark_missing(board)
+                dead.append(f"{board.kind}:{board.slug}")
+            elif r.error:
+                errors.append(r.error)
+            else:
+                await boards_reg.mark_fetched(board, len(r.jobs))  # also when 0 jobs
+                got.append((board, r.jobs))
+
+        discovered, tried = [], 0
+        if not any(jobs for _, jobs in got) and not errors and getattr(s, "ats_discover", True):
+            skip = {(b.kind, b.slug) for b, _ in boards}
+            accepted, tried = await discover_boards(client, company, company_from, skip)
+            for board, r, display in accepted:
+                await boards_reg.remember(board, display)
+                await boards_reg.mark_fetched(board, len(r.jobs))
+                got.append((board, r.jobs))
+                discovered.append(f"{board.kind}:{board.slug}")
+
+        got, mirrors = drop_mirror_boards(got)
+        cands = [to_candidate(j, board.kind) for board, jobs in got for j in jobs]
+
+        return cands, {
+            "boards": len(boards),
+            "jobs": len(cands),
+            "errors": errors,
+            "dead": dead,
+            "guessed": tried,
+            "discovered": discovered,
+            "mirrors": mirrors,
+        }
 
     async def fetch(self, url: str):
         return await self.engine.fetcher.fetch(url)
@@ -243,6 +316,7 @@ async def run_find(
     min_confidence: float = 0.0,
     today: date | None = None,
     io=None,
+    known_companies: dict[str, str] | None = None,
 ) -> FindOutcome:
     """`io` defaults to the live network (see LiveIO); tests and the replay
     eval pass their own."""
@@ -255,7 +329,16 @@ async def run_find(
     io = io or _default_io(engine, meta)
     try:
         return await _run(
-            engine, io, query, type_hint, filters, depth, max_results, min_confidence, today
+            engine,
+            io,
+            query,
+            type_hint,
+            filters,
+            depth,
+            max_results,
+            min_confidence,
+            today,
+            known_companies,
         )
     finally:
         if hasattr(io, "save"):
@@ -272,15 +355,32 @@ async def _run(
     max_results: int | None,
     min_confidence: float,
     today: date | None,
+    known_companies: dict[str, str] | None = None,
 ) -> FindOutcome:
     t0 = time.perf_counter()
-    q = parse_query(query, type_hint=type_hint, filters=filters, today=today)
+    q = parse_query(
+        query,
+        type_hint=type_hint,
+        filters=filters,
+        today=today,
+        known_companies=known_companies,
+    )
     t = TYPES[q.type]
+    ats_stats: dict = {}
     pages, max_rounds, read_budget, read_conc = DEPTH[depth]
     want = max(q.count or 0, max_results or 0, 20)
     stats: Counter = Counter()
     seen_urls: set[str] = set()
     raw: list[dict] = []
+    if t.name == "job" and q.company and hasattr(io, "ats"):
+        from sift.providers.degradation import note
+
+        ats_cands, ats_stats = await io.ats(q.company, company_from=q.company_from)
+        for c in ats_cands:
+            raw.append(from_candidate(t, c))
+            seen_urls.add(normalize_url(c.url))
+        for err in ats_stats.get("errors") or []:
+            note(err)
     done_variants: set[str] = set()
     quiet_rounds, rounds, known = 0, 0, 0
     sem = asyncio.Semaphore(VARIANT_CONCURRENCY)
@@ -326,9 +426,20 @@ async def _run(
     normalized = [normalize_record(t, r) for r in raw]
     merged, folded = merge(t, normalized)
     relaxed = relax_keys(q, merged)
+    if q.company_from == "position":
+        relaxed = relaxed | {"company"}
     results, filtered = [], 0
+    dead_boards = set(ats_stats.get("dead") or [])
+    dead_dropped = 0
     names = t.field_names()
     for rec in merged:
+        if dead_boards:
+            srcs = rec.get("_sources") or []
+            keys = [board_from_url(u) for u in srcs]
+            if srcs and all(b is not None and f"{b.kind}:{b.slug}" in dead_boards for b in keys):
+                filtered += 1
+                dead_dropped += 1
+                continue
         ok, matched, evidence = check(q, rec, soft=relaxed)
         if not ok:
             filtered += 1
@@ -366,12 +477,18 @@ async def _run(
             "variants": stats["variants"],
             "candidates": len(seen_urls),
             "pages_read": stats["pages_read"],
+            "pages_skipped": stats["pages_skipped"],
+            "pages_skipped_by_reason": {
+                k[5:]: v for k, v in sorted(stats.items()) if k.startswith("skip:")
+            },
             "pages_with_markup": stats["pages_with_markup"],
             "pages_capped_per_site": stats["pages_capped_per_site"],
             "entities": len(merged),
             "duplicates_merged": folded,
             "filtered_out": filtered,
             "relaxed": sorted(relaxed),
+            "ats": ats_stats,
+            "dead_board_dropped": dead_dropped,
             "source_errors": stats["source_errors"],
             "sources": {k[5:]: v for k, v in sorted(stats.items()) if k.startswith("from:")},
             "source_error_messages": {

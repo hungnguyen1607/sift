@@ -37,6 +37,30 @@ async def health(engine: EngineDep) -> dict:
             "status": "ok" if ok else "unreachable",
             "error": None if ok else store.last_error,
         }
+    ent = getattr(engine, "entity_store", None)
+    if ent is None:
+        entity_store: dict = {"enabled": False}
+    else:
+        try:
+            counts = await ent.counts()
+            entity_store = {"enabled": True, **counts}
+        except Exception as exc:
+            entity_store = {"enabled": True, "error": str(exc)}
+    fetcher = getattr(engine, "fetcher", None)
+    try:
+        sites_blocked = await fetcher.blocked_sites() if fetcher is not None else []
+    except Exception:
+        sites_blocked = []
+    boards_reg = getattr(engine, "ats_boards", None)
+    if boards_reg is None:
+        ats: dict = {"off": True}
+    else:
+        try:
+            ats = {"boards": await boards_reg.count()}
+            if hasattr(boards_reg, "count_missing"):
+                ats["missing"] = await boards_reg.count_missing()
+        except Exception as exc:
+            ats = {"error": str(exc)}
     return {
         "searxng": sx is not None,
         "engines_cooling": cooling,
@@ -47,4 +71,7 @@ async def health(engine: EngineDep) -> dict:
         "fallbacks": [p.name for p in engine.fallbacks],
         "vertical_providers": sorted(engine.vertical_providers),
         "vector_store": vector_store,
+        "entity_store": entity_store,
+        "sites_blocked": sites_blocked,
+        "ats": ats,
     }

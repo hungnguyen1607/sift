@@ -51,6 +51,9 @@ class Engine:
     llm: object | None = None
     # Embedding-based second opinion on vertical detection (VerticalKNN).
     vertical_knn: object | None = None
+    entity_store: object | None = None
+    ats_client: object | None = None
+    ats_boards: object | None = None
     _bg: set = field(default_factory=set)
 
     def schedule_index(self, pages: list[Page]) -> None:

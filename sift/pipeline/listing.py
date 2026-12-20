@@ -386,7 +386,9 @@ async def _vertical_candidates(
             msg = str(r) or type(r).__name__
             if errors is not None:
                 errors[n] = msg
-            short = (getattr(r, "short", None) or msg).rstrip(":").strip() or type(r).__name__
+            short = (getattr(r, "short", None) or msg).strip().rstrip(":").strip() or type(
+                r
+            ).__name__
             note(short if short.startswith(f"{n}:") else f"{n}: {short}")
             continue
         out[n] = r

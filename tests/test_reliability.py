@@ -344,7 +344,7 @@ def test_search_vertical_engines_unavailable_and_doubled_prefix_suppression(app_
         rate_limit = None
 
         async def search(self, *a, **kw):
-            raise ProviderError("hn_jobs: ReadTimeout:")
+            raise ProviderError("hn_jobs: ReadTimeout: ")
 
     arb = FakeProvider(
         "arbeitnow",
@@ -367,3 +367,10 @@ def test_search_vertical_engines_unavailable_and_doubled_prefix_suppression(app_
         eng.fallbacks.pop()
         eng.vertical_providers.pop("hn_jobs", None)
         eng.vertical_providers.pop("arbeitnow", None)
+
+
+def test_error_text():
+    from sift.providers.base import error_text
+
+    assert error_text("hn_jobs", httpx.ReadTimeout("")) == "hn_jobs: ReadTimeout"
+    assert error_text("hn_jobs", httpx.ReadTimeout("boom")) == "hn_jobs: ReadTimeout: boom"

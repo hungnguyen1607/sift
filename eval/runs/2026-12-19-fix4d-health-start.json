@@ -1,0 +1,30 @@
+{
+    "searxng": true,
+    "engines_cooling": [],
+    "engines_degraded": [],
+    "engines_unavailable": [],
+    "engines": {},
+    "providers": [
+        "wikipedia",
+        "stackexchange",
+        "hn",
+        "marginalia",
+        "openalex",
+        "arxiv"
+    ],
+    "fallbacks": [
+        "searxng"
+    ],
+    "vertical_providers": [
+        "arbeitnow",
+        "github_users",
+        "hn",
+        "hn_jobs",
+        "wikivoyage"
+    ],
+    "vector_store": {
+        "backend": "pgvector",
+        "status": "ok",
+        "error": null
+    }
+}

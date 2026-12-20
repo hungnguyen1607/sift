@@ -98,7 +98,14 @@ ROLE_ABBREV = {
 }
 # Families: searching one member searches all (extend freely).
 ROLE_FAMILIES: list[list[str]] = [
-    ["recruiter", "talent acquisition", "sourcer", "technical recruiter", "talent partner"],
+    [
+        "recruiter",
+        "talent acquisition",
+        "sourcer",
+        "technical recruiter",
+        "talent partner",
+        "recruiting",
+    ],
     ["software engineer", "software developer", "developer", "programmer"],
     ["backend engineer", "backend developer", "back-end engineer"],
     ["frontend engineer", "frontend developer", "front-end engineer"],
@@ -156,7 +163,7 @@ def singular(word: str) -> str:
     return w
 
 
-def role(v) -> str | None:
+def role(v, *, singular_last: bool = True) -> str | None:
     """ "sr recruiters" -> "Senior Recruiter"; "SWE" -> "Software Engineer"."""
     s = text(v)
     if not s:
@@ -166,9 +173,9 @@ def role(v) -> str | None:
         key = w.lower().strip(",")
         words.append(ROLE_ABBREV.get(key, w))
     words = " ".join(words).split()  # "SWE" -> "Software Engineer" is two words
-    if words:
+    if words and singular_last:
         last = words[-1]
-        if last.islower() or last.istitle():
+        if re.fullmatch(r"[A-Za-z]+", last) and (last.islower() or last.istitle()):
             words[-1] = singular(last)
         elif re.fullmatch(r"[A-Z]{2,}s", last):  # "CTOs" -> "CTO"
             words[-1] = last[:-1]
@@ -302,6 +309,24 @@ def has_words(hay: str, phrase: str) -> bool:
     return all(
         re.search(rf"(?<![a-z0-9]){re.escape(stem(w))}[a-z]{{0,5}}(?![a-z0-9])", low) for w in words
     )
+
+
+def has_role_words(hay: str, phrase: str) -> bool:
+    """Like has_words, but strict: each content word of `phrase` must appear as
+    itself, its plural or its possessive. No stemming: "programmer" doesn't
+    match "Programme", "developer" doesn't match "Development"."""
+    words = [w for w in re.findall(r"[a-z0-9+#]+", fold(phrase)) if w not in _STOP]
+    if not words:
+        return False
+    low = fold(hay)
+    for w in words:
+        base = singular(w)  # "engineers" in the question -> "engineer"
+        forms = [re.escape(base) + r"(?:s|es|'s|s')?"]
+        if base.endswith("y") and len(base) > 2:
+            forms.append(re.escape(base[:-1]) + "ies")  # "company" -> "companies"
+        if not re.search(rf"(?<![a-z0-9])(?:{'|'.join(forms)})(?![a-z0-9])", low):
+            return False
+    return True
 
 
 # ----------------------------------------------------------------- location
@@ -584,7 +609,7 @@ def value(kind: str, v):
     if kind == "company":
         return company(v)
     if kind == "role":
-        return role(v)
+        return role(v, singular_last=False)
     if kind == "location":
         return location(v)
     if kind == "money":

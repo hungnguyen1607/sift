@@ -189,7 +189,7 @@ async def test_searxng_videos_category_not_judged_unrelated(client):
     )
     p = SearXNGProvider(client, "http://searxng:8080")
     await p.search_category("python tutorial", "videos", 10)
-    assert p.health.quality("youtube")["ok"] == 1
+    assert p.health.quality("youtube")["window"] == 0
     assert p.health.quality("youtube")["unrelated"] == 0
 
 
@@ -771,3 +771,98 @@ async def test_searxng_unavailable_message_scopes_cooling_to_category(client):
     with pytest.raises(EnginesUnavailable) as exc_gen:
         await p.search_category("coffee", "general", 10)
     assert "bing (cooling down)" in str(exc_gen.value)
+
+
+@respx.mock
+async def test_searxng_skips_quality_for_map_and_passes_category_peers(client, monkeypatch):
+    respx.get("http://searxng:8080/config").respond(
+        json={
+            "engines": [
+                {"name": "bing", "categories": ["general"], "enabled": True},
+                {"name": "mwmbl", "categories": ["general"], "enabled": True},
+                {"name": "yahoo", "categories": ["general"], "enabled": True},
+                {"name": "arxiv", "categories": ["science"], "enabled": True},
+                {"name": "photon", "categories": ["map"], "enabled": True},
+            ]
+        }
+    )
+    respx.get("http://searxng:8080/search").respond(
+        json={
+            "results": [
+                {"title": f"P{i}", "url": f"https://p.example/{i}", "engine": "photon"}
+                for i in range(20)
+            ]
+        }
+    )
+    p = SearXNGProvider(client, "http://searxng:8080")
+    await p.search_category("coffee", "map", 20)
+    assert p.health.quality("photon")["window"] == 0
+
+    seen_peers = []
+    orig = p.health.report_quality
+
+    def spy(per_engine, kind="general", peers=None):
+        seen_peers.append(peers)
+        return orig(per_engine, kind=kind, peers=peers)
+
+    monkeypatch.setattr(p.health, "report_quality", spy)
+    respx.get("http://searxng:8080/search").respond(
+        json={"results": [{"title": "Python", "url": "https://y.example/1", "engine": "yahoo"}]}
+    )
+    await p.search_category("python", "general", 10)
+    assert seen_peers == [{"bing", "mwmbl", "yahoo"}]
+
+
+@respx.mock
+async def test_searxng_site_retry_uses_only_site_capable_engines(client):
+    respx.get("http://searxng:8080/config").respond(json={"engines": []})
+    p = SearXNGProvider(client, "http://searxng:8080", protected_engines={"yahoo"})
+
+    # 1. Site query: only yahoo is retried, mwmbl is not
+    route = respx.get("http://searxng:8080/search").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {"title": "G", "url": "https://greenhouse.io/1", "engine": "yahoo"}
+                    ],
+                    "unresponsive_engines": [["mwmbl", "timeout"], ["yahoo", "timeout"]],
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {"title": "G2", "url": "https://greenhouse.io/2", "engine": "yahoo"}
+                    ]
+                },
+            ),
+        ]
+    )
+    await p.search_category("nurse site:greenhouse.io", "general", 10)
+    assert route.call_count == 2
+    assert route.calls[1].request.url.params["engines"] == "yahoo"
+
+    # 2. General query: both mwmbl and yahoo are retried
+    before = route.call_count
+    route.mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "results": [{"title": "Q", "url": "https://b.example/1", "engine": "bing"}],
+                    "unresponsive_engines": [["mwmbl", "timeout"], ["yahoo", "timeout"]],
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "results": [{"title": "Q2", "url": "https://y.example/2", "engine": "yahoo"}]
+                },
+            ),
+        ]
+    )
+    await p.search_category("python", "general", 10)
+    assert route.call_count - before == 2
+    assert route.calls.last.request.url.params["engines"] == "mwmbl,yahoo"

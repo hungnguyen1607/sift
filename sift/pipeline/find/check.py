@@ -14,7 +14,7 @@ from sift.pipeline.find.records import looks_like_name
 from sift.pipeline.verticals.urls import article_like, store_like
 
 HARD = ("kind", "subject", "company", "role", "price", "date", "current", "not_excluded")
-SOFT = ("location", "seniority", "remote", "topic", "role_detail")
+SOFT = ("location", "seniority", "remote", "topic", "role_detail", "role_in_title")
 RELAXABLE = ("company", "role", "subject")  # guesses; price/dates/exclusions are explicit
 # Words that describe a product without saying what it is.
 _PRODUCT_FILLER = {
@@ -168,11 +168,16 @@ def check(
         if found:
             hits.append(found)
     if q.roles:
-        exact = next((r for r in q.roles if n.has_words(hay, n.synonyms(r)[0])), None)
+        exact = next((r for r in q.roles if n.has_role_words(hay, n.synonyms(r)[0])), None)
         loose = exact or next(
-            (s for r in q.roles for s in n.synonyms(r)[1:] if n.has_words(hay, s)), None
+            (s for r in q.roles for s in n.synonyms(r)[1:] if n.has_role_words(hay, s)), None
         )
         matched["role"] = loose is not None
+        if q.type == "job" and loose and rec.get("title"):
+            title = str(rec["title"])
+            matched["role_in_title"] = any(
+                n.has_role_words(title, s) for r in q.roles for s in n.synonyms(r)
+            )
         in_family = any(n.synonyms(r)[0] in fam for r in q.roles for fam in n.ROLE_FAMILIES)
         if loose and not exact and not in_family:
             # Matched only through the head noun's family ("python developer" ->

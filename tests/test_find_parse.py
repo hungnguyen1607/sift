@@ -94,3 +94,54 @@ def test_variants_for_other_types():
     )
     ev = variants(parse_query("chess tournaments in Paris in 2027", today=TODAY), "deep")
     assert ev and all("Paris" in v for v in ev)
+
+
+@pytest.mark.parametrize(
+    ("query", "type_hint", "exp_company", "exp_role", "exp_from"),
+    [
+        ("Helsing software engineer", "job", "Helsing", "Software Engineer", "position"),
+        (
+            "Shopify backend engineers in Montreal",
+            "person",
+            "Shopify",
+            "Backend Engineer",
+            "position",
+        ),
+        ("Mistral AI research scientists", "person", "Mistral", "Research Scientist", "position"),
+        ("IBM data scientists", "person", "IBM", "Data Scientist", "position"),
+        ("Python developers in Berlin", "person", None, "Python Developer", None),
+        ("Rust engineer jobs in Berlin", "job", None, "Rust Engineer", None),
+        ("Registered nurse openings in Vancouver", "job", None, "Registered Nurse", None),
+        ("Senior Data Analyst jobs", "job", None, "Data Analyst", None),
+        ("Nurse managers at hospitals in Lyon", "person", None, "Nurse Manager", None),
+        ("software engineer jobs at Helsing", "job", "Helsing", "Software Engineer", "text"),
+        ("helsing software engineer", "job", None, None, None),
+    ],
+)
+def test_company_before_role(query, type_hint, exp_company, exp_role, exp_from):
+    q = parse_query(query, type_hint=type_hint, today=TODAY)
+    assert q.company == exp_company
+    assert q.company_from == exp_from
+    if exp_role is not None:
+        assert any(exp_role.lower() in r.lower() for r in q.roles), q.roles
+
+
+def test_known_companies_parsing_and_filtering():
+    from sift.entities.store import filter_known_companies
+
+    known = {"helsing": "Helsing"}
+    q1 = parse_query("helsing software engineer", type_hint="job", known_companies=known)
+    assert q1.company == "Helsing"
+    assert q1.roles == ["Software Engineer"]
+    assert q1.company_from == "known"
+
+    q2 = parse_query("Helsing software engineer", type_hint="job", known_companies=known)
+    assert q2.company == "Helsing"
+    assert q2.company_from == "known"
+
+    q3 = parse_query("rust engineer jobs in Berlin", type_hint="job", known_companies=known)
+    assert q3.company is None
+
+    assert filter_known_companies([("Data", 5), ("Helsing", 3), ("Engineer", 2), ("X", 1)]) == {
+        "helsing": "Helsing"
+    }

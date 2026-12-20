@@ -73,15 +73,31 @@ def from_candidate(t: EntityType, c: Candidate) -> dict:
             platform=f.get("platform"),
         )
     elif t.name == "job":
-        f = job_fields_from_title(c)
-        rec.update(
-            title=f.get("title") or title,
-            company=f.get("company"),
-            location=f.get("location"),
-            remote=f.get("remote"),
-            url=c.url,
-            posted=c.published,
-        )
+        ats_job = (c.extra or {}).get("ats_job")
+        if isinstance(ats_job, dict):
+            rec.update(
+                title=ats_job.get("title") or title,
+                company=ats_job.get("company"),
+                location=ats_job.get("location"),
+                remote=ats_job.get("remote"),
+                employment_type=ats_job.get("employment_type"),
+                url=ats_job.get("url") or c.url,
+                posted=ats_job.get("posted") or c.published,
+            )
+            rec["_text"] = " · ".join(
+                str(x) for x in (ats_job.get("title") or title, ats_job.get("location")) if x
+            )
+            rec["_structured"] = True
+        else:
+            f = job_fields_from_title(c)
+            rec.update(
+                title=f.get("title") or title,
+                company=f.get("company"),
+                location=f.get("location"),
+                remote=f.get("remote"),
+                url=c.url,
+                posted=c.published,
+            )
     elif t.name == "product":
         f = shop_fields(c)
         rec.update(name=title, price=f.get("price"), currency=f.get("currency"), url=c.url)
@@ -216,8 +232,11 @@ def from_jsonld(t: EntityType, html: str, page_url: str) -> list[dict]:
         if not rec:
             continue
         url_field = "profile_url" if t.name == "person" else "url"
+        defaulted = url_field not in rec
         rec.setdefault(url_field, page_url)
         rec["_url"] = rec[url_field]
+        if defaulted:
+            rec["_url_from_page"] = True
         context = [node.get("category"), node.get("description")]  # "Road Bikes", ...
         rec["_text"] = " · ".join(
             [str(v) for v in rec.values() if isinstance(v, str)]
@@ -226,6 +245,16 @@ def from_jsonld(t: EntityType, html: str, page_url: str) -> list[dict]:
         rec["_sources"] = [page_url]
         rec["_structured"] = True
         out.append(rec)
+    if len(out) >= 2:
+        # Several people / jobs / products on one page: the page URL isn't any
+        # one record's own URL. Keep it as _url and in _sources, not as the field.
+        url_field = "profile_url" if t.name == "person" else "url"
+        for r in out:
+            if r.pop("_url_from_page", False):
+                r.pop(url_field, None)
+    else:
+        for r in out:
+            r.pop("_url_from_page", None)
     return out
 
 

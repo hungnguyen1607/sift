@@ -274,22 +274,116 @@ def test_protected_backup_requires_recent_answer():
 def test_chronic_from_1h_history_even_when_strikes_reset():
     t, clock = _clock()
     h = EngineHealth(cooldown_s=180.0, clock=clock)
-    # Three block strikes with gaps > cooldown_s after cooldown ends (strikes resets to 1)
+    # Three rate-limit strikes with gaps > cooldown_s after cooldown ends (strikes resets to 1)
     for _ in range(2):
-        h.report([["duckduckgo", "CAPTCHA"]])
+        h.report([["duckduckgo", "too many requests"]])
         t[0] += 400.0
-    h.report([["duckduckgo", "CAPTCHA"]])
+    h.report([["duckduckgo", "too many requests"]])
     assert h.chronic() == ["duckduckgo"]
     snap = h.snapshot()["duckduckgo"]
     assert snap["strikes"] == 1
     assert snap["block_strikes_1h"] == 3
+    assert snap["chronic_reason"] == "repeated blocks"
 
     # Spread over > 3600 s -> not chronic
     t2, clock2 = _clock()
     h2 = EngineHealth(cooldown_s=180.0, clock=clock2)
     for _ in range(2):
-        h2.report([["duckduckgo", "CAPTCHA"]])
+        h2.report([["duckduckgo", "too many requests"]])
         t2[0] += 2000.0
-    h2.report([["duckduckgo", "CAPTCHA"]])
+    h2.report([["duckduckgo", "too many requests"]])
     assert h2.chronic() == []
     assert h2.snapshot()["duckduckgo"]["block_strikes_1h"] == 2
+    assert h2.snapshot()["duckduckgo"]["chronic_reason"] is None
+
+
+def test_quality_peers_scoped_to_category_pool():
+    _, clock = _clock()
+    h = EngineHealth(clock=clock)
+    h.report_quality(
+        {"bing": ["unrelated"] * 25, "photon": ["ok"] * 25, "arxiv": ["ok"] * 25},
+        peers={"bing", "mwmbl", "yahoo"},
+    )
+    assert h.cooling() == []
+
+    h.report_quality(
+        {"mwmbl": ["ok"] * 25, "yahoo": ["ok"] * 25, "bing": ["unrelated"]},
+        peers={"bing", "mwmbl", "yahoo"},
+    )
+    assert h.cooling() == ["bing"]
+
+
+def test_soft_suspension_vs_hard_block():
+    t, clock = _clock()
+    h = EngineHealth(clock=clock)
+
+    # 1. Soft suspension -> 60 s fixed cooldown, 0 block_strikes_1h, never chronic
+    for _ in range(3):
+        h.report([["mwmbl", "Suspended: timeout"]])
+        snap = h.snapshot()["mwmbl"]
+        assert snap["retry_in_s"] == 60
+        assert snap["block_strikes_1h"] == 0
+        assert h.chronic() == []
+        t[0] += 61.0
+
+    # 2. Suspended: CAPTCHA -> hard block (180 s, counted in block_strikes_1h)
+    h.report([["duckduckgo", "Suspended: CAPTCHA"]])
+    snap_ddg = h.snapshot()["duckduckgo"]
+    assert snap_ddg["retry_in_s"] == 180
+    assert snap_ddg["block_strikes_1h"] == 1
+
+    # 3. is_hard_block / is_soft_suspension classification
+    for reason in ("CAPTCHA", "Suspended: access denied", "too many requests"):
+        assert EngineHealth.is_hard_block(reason)
+        assert not EngineHealth.is_soft_suspension(reason)
+    for reason in ("Suspended: timeout", "Suspended: unexpected crash"):
+        assert not EngineHealth.is_hard_block(reason)
+        assert EngineHealth.is_soft_suspension(reason)
+    assert not EngineHealth.is_hard_block("timeout")
+    assert not EngineHealth.is_soft_suspension("timeout")
+
+
+def test_permanent_block_chronic_on_first_strike_and_clears_after_cooldown():
+    t, clock = _clock()
+    h = EngineHealth(cooldown_s=180.0, clock=clock)
+    h.report([["duckduckgo", "CAPTCHA"], ["google", "Suspended: access denied"]])
+    assert h.chronic() == ["duckduckgo", "google"]
+    snap = h.snapshot()
+    assert snap["duckduckgo"]["chronic_reason"] == "permanent block"
+    assert snap["google"]["chronic_reason"] == "permanent block"
+
+    t[0] += 181.0
+    assert h.chronic() == []
+    assert h.snapshot()["duckduckgo"]["chronic"] is False
+    assert h.snapshot()["duckduckgo"]["chronic_reason"] is None
+
+
+def test_rate_limit_chronic_only_after_3_strikes_in_1h():
+    t, clock = _clock()
+    h = EngineHealth(cooldown_s=180.0, clock=clock)
+    h.report([["google cse", "too many requests"]])
+    assert h.chronic() == []
+    assert h.snapshot()["google cse"]["chronic_reason"] is None
+
+    t[0] += 181.0
+    h.report([["google cse", "too many requests"]])
+    assert h.chronic() == []
+
+    t[0] += 361.0
+    h.report([["google cse", "too many requests"]])
+    assert h.chronic() == ["google cse"]
+    assert h.snapshot()["google cse"]["chronic_reason"] == "repeated blocks"
+
+
+def test_soft_suspension_and_quality_never_chronic():
+    t, clock = _clock()
+    h = EngineHealth(cooldown_s=180.0, clock=clock)
+    for _ in range(4):
+        h.report([["bing", "Suspended: timeout"]])
+        h.report_quality({"brave": ["broken"] * 25, "yahoo": ["ok"] * 25, "mwmbl": ["ok"] * 25})
+        t[0] += 601.0
+    h.report([["bing", "Suspended: timeout"]])
+    h.report_quality({"brave": ["broken"] * 25})
+    assert h.chronic() == []
+    assert h.snapshot()["bing"]["chronic_reason"] is None
+    assert h.snapshot()["brave"]["chronic_reason"] is None

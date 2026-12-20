@@ -107,6 +107,25 @@ def test_value_by_kind():
     assert n.value("text", "") is None
 
 
+def test_role_value_keeps_last_word_and_question_path_is_safe():
+    assert n.value("role", "Head of Sales") == "Head of Sales"
+    assert n.value("role", "Director of Operations") == "Director of Operations"
+    assert (
+        n.value("role", "Software Engineer - Airborne Mission Systems")
+        == "Software Engineer - Airborne Mission Systems"
+    )
+    assert (
+        n.value("role", "Software Engineer - Autonomous Air System V&V")
+        == "Software Engineer - Autonomous Air System V&V"
+    )
+    assert n.value("role", "Recruiter, G&A") == "Recruiter, G&A"
+    assert n.value("role", "sr recruiters") == "Senior Recruiters"
+    assert n.role("sr recruiters") == "Senior Recruiter"
+    assert n.role("CTOs") == "CTO"
+    assert n.role("Recruiter, G&A") == "Recruiter, G&A"
+    assert n.role("V&V engineers") == "V&V Engineer"
+
+
 def test_every_type_is_well_formed():
     for name, t in TYPES.items():
         assert t.name == name

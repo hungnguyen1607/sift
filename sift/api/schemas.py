@@ -227,3 +227,72 @@ class FindResponse(BaseModel):
     results: list[FindResult]
     stats: dict[str, Any]
     response_time: float
+
+
+class EntitySource(BaseModel):
+    url: str
+    first_seen: datetime
+    last_seen: datetime
+
+
+class EntityChange(BaseModel):
+    id: int
+    field: str
+    old: Any = None
+    new: Any = None
+    kind: str = "change"
+    source: str | None = None
+    evidence: str | None = None
+    observed_at: datetime
+
+
+class EntitySummary(BaseModel):
+    id: int
+    type: str
+    fields: dict[str, Any]
+    confidence: float
+    first_seen: datetime
+    last_seen: datetime
+    seen_count: int
+    updated_at: datetime
+
+
+class EntityDetail(EntitySummary):
+    keys: list[str]
+    sources: list[EntitySource]
+    changes: list[EntityChange]
+
+
+class EntityListResponse(BaseModel):
+    results: list[EntitySummary]
+    count: int
+
+
+class EntityChangeFeedItem(BaseModel):
+    id: int
+    entity_id: int
+    type: str
+    entity_name: str | None = None
+    field: str
+    old: Any = None
+    new: Any = None
+    kind: str = "change"
+    source: str | None = None
+    evidence: str | None = None
+    observed_at: datetime
+
+
+class EntityChangesResponse(BaseModel):
+    changes: list[EntityChangeFeedItem]
+    count: int
+
+
+class EntityForgetRequest(BaseModel):
+    type: str = Field(min_length=1, max_length=64)
+    id: int | None = None
+    fields: dict[str, Any] | None = None
+
+
+class EntityForgetResponse(BaseModel):
+    deleted: int
+    suppressed_keys: int

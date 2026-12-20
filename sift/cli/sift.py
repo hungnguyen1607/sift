@@ -193,6 +193,36 @@ def _parser() -> argparse.ArgumentParser:
     find.add_argument("--csv", metavar="FILE", help="also write the table to a CSV file")
     find.add_argument("--json", action="store_true", dest="as_json")
 
+    ent = sub.add_parser("entities", help="inspect and forget stored entities")
+    ent_sub = ent.add_subparsers(dest="action", required=True)
+    elist = ent_sub.add_parser("list", help="list or search stored entities")
+    elist.add_argument("--type", choices=["person", "job", "product", "place", "event", "paper"])
+    elist.add_argument("--q", help="filter by name or title substring")
+    elist.add_argument("--limit", type=positive_int, default=50)
+    elist.add_argument("--json", action="store_true", dest="as_json")
+
+    eshow = ent_sub.add_parser("show", help="show one entity with sources and change history")
+    eshow.add_argument("id", type=int)
+    eshow.add_argument("--json", action="store_true", dest="as_json")
+
+    echanges = ent_sub.add_parser("changes", help="list recent entity field changes")
+    echanges.add_argument("--type", choices=["person", "job", "product", "place", "event", "paper"])
+    echanges.add_argument("--since", help="ISO timestamp or date (e.g. 2026-04-01)")
+    echanges.add_argument(
+        "--include-fills", action="store_true", help="include initial field fills"
+    )
+    echanges.add_argument(
+        "--include-corrections", action="store_true", help="include parser-fix corrections"
+    )
+    echanges.add_argument("--limit", type=positive_int, default=100)
+    echanges.add_argument("--json", action="store_true", dest="as_json")
+
+    eforget = ent_sub.add_parser("forget", help="delete and suppress an entity")
+    eforget.add_argument("type", choices=["person", "job", "product", "place", "event", "paper"])
+    eforget.add_argument("--id", type=int)
+    eforget.add_argument("--name", help="entity name to match and suppress")
+    eforget.add_argument("--json", action="store_true", dest="as_json")
+
     sub.add_parser("doctor")
     return p
 
@@ -908,6 +938,65 @@ def _write_find_csv(path: str, results: list[dict]) -> None:
             )
 
 
+async def _entities(pool, args: argparse.Namespace) -> None:
+    from datetime import datetime
+
+    from sift.entities.store import EntityStore
+
+    store = EntityStore(pool)
+    if args.action == "list":
+        rows = await store.search(type=args.type, q=args.q, limit=args.limit)
+        if args.as_json:
+            print(json.dumps(rows, default=str, indent=2))
+            return
+        for r in rows:
+            label = r["fields"].get("name") or r["fields"].get("title") or "(unnamed)"
+            print(
+                f"{r['id']}\t{r['type']}\t{label}\tseen={r['seen_count']}\tconf={r['confidence']:.2f}"
+            )
+    elif args.action == "show":
+        row = await store.get(args.id)
+        if row is None:
+            print(f"entity {args.id} not found", file=sys.stderr)
+            sys.exit(1)
+        if args.as_json:
+            print(json.dumps(row, default=str, indent=2))
+            return
+        print(f"#{row['id']} ({row['type']}) seen={row['seen_count']} conf={row['confidence']:.2f}")
+        for k, v in row["fields"].items():
+            if v is not None:
+                print(f"  {k}: {v}")
+        print(f"  sources: {len(row['sources'])}, changes: {len(row['changes'])}")
+    elif args.action == "changes":
+        since = datetime.fromisoformat(args.since) if args.since else None
+        kinds = ["change"]
+        if args.include_fills:
+            kinds.append("fill")
+        if args.include_corrections:
+            kinds.append("correction")
+        rows = await store.changes(
+            type=args.type, since=since, kinds=tuple(kinds), limit=args.limit
+        )
+        if args.as_json:
+            print(json.dumps(rows, default=str, indent=2))
+            return
+        for c in rows:
+            print(
+                f"{c['observed_at']}\t#{c['entity_id']} ({c['type']}) "
+                f"{c['entity_name'] or ''}: {c['field']} {c['old']!r} -> {c['new']!r}"
+            )
+    elif args.action == "forget":
+        if args.id is None and not args.name:
+            print("provide --id or --name", file=sys.stderr)
+            sys.exit(2)
+        fields = {"name": args.name} if args.name else None
+        res = await store.forget(args.type, entity_id=args.id, fields=fields)
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+            return
+        print(f"deleted={res['deleted']} suppressed_keys={res['suppressed_keys']}")
+
+
 async def _dispatch(args: argparse.Namespace) -> None:
     settings = get_settings()
 
@@ -954,6 +1043,8 @@ async def _dispatch(args: argparse.Namespace) -> None:
                 await _jobs_failed(pool, args.limit)
             elif args.action == "retry":
                 await _jobs_retry(pool, args.kind, args.dry_run)
+        elif args.command == "entities":
+            await _entities(pool, args)
         elif args.command == "stats":
             from redis.asyncio import Redis
 

@@ -77,6 +77,11 @@ async def maintain(pool, settings: Settings, vector_store: VectorStore) -> None:
             )
             if evicted:
                 log.info("evicted %s pages (LRU/retention)", evicted)
+        from sift.entities.store import EntityStore
+
+        purged = await EntityStore(pool).purge(settings.entity_retention_days)
+        if purged:
+            log.info("purged %s entities (retention)", purged)
     except VectorStoreUnavailable as e:
         log.warning("eviction postponed, vector store unavailable: %s", e)
     except Exception:

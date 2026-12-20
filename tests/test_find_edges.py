@@ -485,3 +485,108 @@ def test_off_topic_events_rank_low_not_dropped():
     ok, matched, _ = check(q, {"name": "Grand Theft Auto tips", "location": "Lisbon"})
     assert ok and matched["subject"] is False
     assert confidence({"_sources": ["https://x.example"]}, matched, 0.5) < 0.6
+
+
+@pytest.mark.parametrize(
+    ("hay", "phrase", "want"),
+    [
+        ("Software Engineer, Rust", "software engineer", True),
+        ("Senior Software Engineers", "software engineer", True),
+        ("Programme Manager - Air", "programmer", False),
+        ("Senior Programmer", "programmer", True),
+        ("Business Development Manager", "developer", False),
+        ("Backend Developer", "developer", True),
+        ("Design Lead", "designer", False),
+        ("Recruiters, University Programs", "university recruiter", True),
+        ("Engine Mechanic", "engineer", False),
+        ("Field Engineer · London, Software", "software engineer", True),
+        ("C++ Developer", "c++ developer", True),
+        ("", "engineer", False),
+        ("Engineer", "", False),
+    ],
+)
+def test_has_role_words(hay, phrase, want):
+    from sift.pipeline.find.normalize import has_role_words
+
+    assert has_role_words(hay, phrase) is want
+
+
+def test_check_rejects_programme_manager_for_software_engineer():
+    from sift.pipeline.find.parse import parse_query
+    from sift.pipeline.find.records import from_candidate, normalize_record
+    from sift.pipeline.find.types import TYPES
+    from sift.providers.ats import to_candidate
+
+    q = parse_query(
+        "Helsing software engineer", type_hint="job", known_companies={"helsing": "Helsing"}
+    )
+    t = TYPES["job"]
+
+    pm_job = {
+        "title": "Programme Manager - Air",
+        "company": "Helsing",
+        "location": "London",
+        "remote": None,
+        "employment_type": None,
+        "posted": "2026-12-20",
+        "url": "https://job-boards.greenhouse.io/helsing/jobs/1",
+        "department": None,
+        "ats_id": "1",
+    }
+    pm_rec = normalize_record(t, from_candidate(t, to_candidate(pm_job, "greenhouse")))
+    ok, matched, _ = check(q, pm_rec)
+    assert ok is False and matched["role"] is False
+
+    swe_job = {**pm_job, "title": "Software Engineer, Rust"}
+    swe_rec = normalize_record(t, from_candidate(t, to_candidate(swe_job, "greenhouse")))
+    ok2, matched2, _ = check(q, swe_rec)
+    assert ok2 is True and matched2["role"] is True
+
+
+def test_role_in_title_soft_check_and_confidence():
+    from sift.pipeline.find.parse import parse_query
+    from sift.pipeline.find.trust import confidence
+
+    q = parse_query(
+        "Helsing software engineer", type_hint="job", known_companies={"helsing": "Helsing"}
+    )
+    rec_a = {
+        "title": "Software Engineer, Rust",
+        "company": "Helsing",
+        "_text": "Software Engineer, Rust · Munich",
+        "_sources": ["https://jobs.lever.co/helsing/1"],
+    }
+    ok_a, m_a, _ = check(q, rec_a)
+    assert ok_a is True and m_a["role"] is True and m_a["role_in_title"] is True
+
+    rec_b = {
+        "title": "Field Engineer",
+        "company": "Helsing",
+        "_text": "Field Engineer · We build software. Software engineer experience a plus",
+        "_sources": ["https://jobs.lever.co/helsing/2"],
+    }
+    ok_b, m_b, _ = check(q, rec_b)
+    assert ok_b is True and m_b["role"] is True and m_b["role_in_title"] is False
+
+    c_true = confidence(rec_a, {"company": True, "role": True, "role_in_title": True}, fill=0.5)
+    c_false = confidence(rec_a, {"company": True, "role": True, "role_in_title": False}, fill=0.5)
+    assert round(c_true - c_false, 2) == 0.15
+
+    q_norole = parse_query("jobs at Zoox", type_hint="job")
+    _, m_norole, _ = check(
+        q_norole, {"title": "SWE", "company": "Zoox", "_text": "SWE", "_sources": []}
+    )
+    assert "role_in_title" not in m_norole
+
+    q_person = parse_query("software engineers at Helsing", type_hint="person")
+    _, m_person, _ = check(
+        q_person,
+        {
+            "name": "Ada L",
+            "title": "Software Engineer",
+            "company": "Helsing",
+            "_text": "Software Engineer at Helsing",
+            "_sources": [],
+        },
+    )
+    assert "role_in_title" not in m_person

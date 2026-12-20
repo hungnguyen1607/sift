@@ -19,8 +19,11 @@ from collections import Counter, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-# Reasons (lowercased substrings) that mean "blocked for a while".
-_BLOCK_REASONS = ("too many requests", "captcha", "access denied", "suspended", "forbidden")
+# Reasons (lowercased substrings) that mean "hard-blocked from this machine".
+_PERMANENT_BLOCK_REASONS = ("captcha", "access denied", "forbidden")
+_RATE_LIMIT_REASONS = ("too many requests",)
+_HARD_BLOCK_REASONS = _RATE_LIMIT_REASONS + _PERMANENT_BLOCK_REASONS
+SOFT_SUSPEND_S = 60  # fixed short cooldown for SearXNG soft suspensions (timeout, HTTP error, etc.)
 
 QUALITY_WINDOW = 40  # results remembered per engine
 QUALITY_MIN_RESULTS = 20  # no verdict until an engine has this many results
@@ -90,9 +93,27 @@ class EngineHealth:
         self._engines: dict[str, _State] = {}
 
     @staticmethod
-    def is_block(reason: str) -> bool:
+    def is_hard_block(reason: str) -> bool:
         r = reason.lower()
-        return any(b in r for b in _BLOCK_REASONS)
+        return any(b in r for b in _HARD_BLOCK_REASONS)
+
+    @staticmethod
+    def is_permanent_block(reason: str) -> bool:
+        r = reason.lower()
+        return any(b in r for b in _PERMANENT_BLOCK_REASONS)
+
+    @staticmethod
+    def is_soft_suspension(reason: str) -> bool:
+        r = reason.lower().strip()
+        return r.startswith("suspended:") and not EngineHealth.is_hard_block(reason)
+
+    @staticmethod
+    def is_block(reason: str) -> bool:
+        return (
+            EngineHealth.is_hard_block(reason)
+            or EngineHealth.is_soft_suspension(reason)
+            or "suspended" in reason.lower()
+        )
 
     def _strike(
         self,
@@ -102,20 +123,25 @@ class EngineHealth:
         *,
         base: float | None = None,
         cap: float | None = None,
+        count_block: bool = False,
     ) -> None:
         st = self._engines.setdefault(name, _State())
         if st.until > now:
             return  # already cooling (SearXNG still lists it as suspended)
         b = self.cooldown_s if base is None else base
         c = self.max_cooldown_s if cap is None else cap
-        # Blocked again soon after the last cooldown ended: the block didn't lift.
-        again = st.strikes > 0 and now - st.until < b
-        st.strikes = st.strikes + 1 if again else 1
-        span = min(b * 2 ** (st.strikes - 1), c)
+        if base is not None and cap is not None and base == cap and not count_block:
+            # Soft suspension: fixed short cooldown without raising hard-block strikes.
+            span = base
+        else:
+            # Blocked again soon after the last cooldown ended: the block didn't lift.
+            again = st.strikes > 0 and now - st.until < b
+            st.strikes = st.strikes + 1 if again else 1
+            span = min(b * 2 ** (st.strikes - 1), c)
         st.until = now + span
         st.reason = reason
         st.last_seen = now
-        if base is None:
+        if count_block:
             st.block_times.append(now)
 
     def report(self, unresponsive: Iterable) -> None:
@@ -126,13 +152,24 @@ class EngineHealth:
                 name, reason = str(item[0]), str(item[1])
             except (IndexError, TypeError):
                 continue
-            if self.is_block(reason):
-                self._strike(name, reason, now)
+            if self.is_hard_block(reason):
+                self._strike(name, reason, now, count_block=True)
+            elif self.is_soft_suspension(reason):
+                self._strike(
+                    name,
+                    reason,
+                    now,
+                    base=SOFT_SUSPEND_S,
+                    cap=SOFT_SUSPEND_S,
+                    count_block=False,
+                )
 
-    def _healthy_peers(self, exclude: str, now: float) -> int:
+    def _healthy_peers(self, exclude: str, now: float, pool: set[str] | None = None) -> int:
         healthy = 0
         for peer, pst in self._engines.items():
             if peer == exclude or pst.until > now:
+                continue
+            if pool is not None and peer not in pool:
                 continue
             n = len(pst.window)
             if n < QUALITY_PEER_MIN_RESULTS:
@@ -163,9 +200,15 @@ class EngineHealth:
             return False
         return not any(p != name and self._is_backup(p, now, for_site) for p in self.protected)
 
-    def report_quality(self, per_engine: dict[str, list[str]], kind: str = "general") -> None:
+    def report_quality(
+        self,
+        per_engine: dict[str, list[str]],
+        kind: str = "general",
+        peers: Iterable[str] | None = None,
+    ) -> None:
         """Record per-result quality labels for each engine in one response."""
         now = self.clock()
+        peer_pool = set(peers) if peers is not None else None
         updated: list[str] = []
         for name, labels in per_engine.items():
             if not labels:
@@ -206,7 +249,7 @@ class EngineHealth:
             bad = n - counts["ok"]
             if (
                 bad / n < QUALITY_BAD_SHARE
-                or self._healthy_peers(name, now) < QUALITY_MIN_HEALTHY_PEERS
+                or self._healthy_peers(name, now, peer_pool) < QUALITY_MIN_HEALTHY_PEERS
             ):
                 continue
             if self._is_last_protected(name, now, for_site=False):
@@ -316,12 +359,17 @@ class EngineHealth:
     def _block_strikes_1h(st: _State, now: float) -> int:
         return sum(1 for t in st.block_times if now - t <= CHRONIC_WINDOW_S)
 
+    def _chronic_reason(self, st: _State, now: float) -> str | None:
+        if st.until <= now or not self.is_hard_block(st.reason):
+            return None
+        if self.is_permanent_block(st.reason):
+            return "permanent block"
+        if self._block_strikes_1h(st, now) >= CHRONIC_STRIKES:
+            return "repeated blocks"
+        return None
+
     def _is_chronic(self, st: _State, now: float) -> bool:
-        return (
-            st.until > now
-            and not st.reason.startswith("quality:")
-            and self._block_strikes_1h(st, now) >= CHRONIC_STRIKES
-        )
+        return self._chronic_reason(st, now) is not None
 
     def chronic(self) -> list[str]:
         now = self.clock()
@@ -342,6 +390,7 @@ class EngineHealth:
             n: {
                 "cooling": st.until > now,
                 "chronic": self._is_chronic(st, now),
+                "chronic_reason": self._chronic_reason(st, now),
                 "retry_in_s": max(0, round(st.until - now)),
                 "strikes": st.strikes,
                 "block_strikes_1h": self._block_strikes_1h(st, now),

@@ -60,6 +60,12 @@ class EnginesUnavailable(ProviderError):
         self.short = short
 
 
+def error_text(name: str, e: BaseException) -> str:
+    """Format a provider exception without leaving a trailing colon on empty str(e)."""
+    detail = str(e).strip()
+    return f"{name}: {type(e).__name__}: {detail}" if detail else f"{name}: {type(e).__name__}"
+
+
 class Provider(ABC):
     """A source of candidate links.
 
@@ -96,7 +102,7 @@ class Provider(ABC):
         try:
             resp = await client.get(url, **kwargs)
         except httpx.HTTPError as e:
-            raise ProviderError(f"{self.name}: {type(e).__name__}: {e}") from e
+            raise ProviderError(error_text(self.name, e)) from e
         if resp.status_code == 429:
             raise ProviderError(f"{self.name}: rate limited upstream")
         if resp.status_code >= 400:
@@ -110,7 +116,7 @@ class Provider(ABC):
         try:
             resp = await client.post(url, **kwargs)
         except httpx.HTTPError as e:
-            raise ProviderError(f"{self.name}: {type(e).__name__}: {e}") from e
+            raise ProviderError(error_text(self.name, e)) from e
         if resp.status_code == 429:
             raise ProviderError(f"{self.name}: rate limited upstream")
         if resp.status_code >= 400:

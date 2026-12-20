@@ -84,6 +84,8 @@ class RecordIO:
         self.meta = dict(meta)
         self.gathers: dict[str, list[dict]] = {}
         self.pages: dict[str, dict] = {}
+        self.skipped: dict[str, str] = {}
+        self.ats_data: dict[str, dict] = {}
         self._requested: list[str] = []
 
     @property
@@ -94,6 +96,23 @@ class RecordIO:
         cands = await self.inner.gather(t, variant, pages, want, stats)
         self.gathers[gather_key(t.name, variant, pages)] = [cand_to_dict(c) for c in cands]
         return cands
+
+    async def ats(self, company: str, company_from: str | None = None) -> tuple[list, dict]:
+        if hasattr(self.inner, "ats"):
+            cands, st = await self.inner.ats(company, company_from=company_from)
+            self.ats_data[company] = {
+                "candidates": [cand_to_dict(c) for c in cands],
+                "stats": st,
+            }
+            return cands, st
+        return [], {}
+
+    async def readable(self, urls: list[str]) -> tuple[list[str], dict[str, str]]:
+        if hasattr(self.inner, "readable"):
+            kept, skipped = await self.inner.readable(urls)
+            self.skipped.update(skipped)
+            return kept, skipped
+        return list(urls), {}
 
     def planned(self, urls: list[str]) -> None:
         seen = set(self._requested)
@@ -121,7 +140,14 @@ class RecordIO:
     def save(self) -> Path:
         for url in self._requested:  # cut off by the read budget: never finished live
             self.pages.setdefault(url, {"cancelled": True})
-        doc = {"format": FORMAT, "meta": self.meta, "gathers": self.gathers, "pages": self.pages}
+        doc = {
+            "format": FORMAT,
+            "meta": self.meta,
+            "gathers": self.gathers,
+            "pages": self.pages,
+            "skipped": self.skipped,
+            "ats": self.ats_data,
+        }
         self.out_dir.mkdir(parents=True, exist_ok=True)
         key = capture_key(self.meta["query"], self.meta["type_hint"], self.meta["depth"])
         path = self.out_dir / f"{key}.json"
@@ -146,6 +172,22 @@ class ReplayIO:
             self.misses += 1
             return []
         return [cand_from_dict(d) for d in found]
+
+    async def readable(self, urls: list[str]) -> tuple[list[str], dict[str, str]]:
+        skip_map = self.capture.get("skipped") or {}
+        if not skip_map:
+            return list(urls), {}
+        kept = [u for u in urls if u not in skip_map]
+        skipped = {u: skip_map[u] for u in urls if u in skip_map}
+        return kept, skipped
+
+    async def ats(self, company: str, company_from: str | None = None) -> tuple[list, dict]:
+        entry = (self.capture.get("ats") or {}).get(company)
+        if not entry:
+            return [], {}
+        return [cand_from_dict(d) for d in entry.get("candidates") or []], dict(
+            entry.get("stats") or {}
+        )
 
     async def fetch(self, url: str):
         page = self.capture.get("pages", {}).get(url)

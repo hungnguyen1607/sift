@@ -74,6 +74,26 @@ class Settings(BaseSettings):
     max_pages: int = 0
     page_retention_days: int = 0
 
+    # Entity store: remember structured /v1/find entities in Postgres with
+    # field-level change history; purge entities unseen for retention days (0 = keep).
+    entity_store: bool = True
+    entity_store_min_confidence: float = 0.6
+    entity_retention_days: int = 180
+
+    # Fetcher: remember sites that block automated reading (0 threshold disables).
+    site_block_threshold: int = 3
+    site_fail_window_s: int = 86400
+    site_block_ttl_s: int = 172800
+
+    # Job board adapters: read company jobs straight from Greenhouse/Lever/Ashby APIs.
+    ats_enabled: bool = True
+    ats_cache_ttl_s: int = 21600
+    ats_missing_ttl_s: int = 86400
+    ats_timeout_s: float = 4.0
+    ats_max_boards_per_query: int = 3
+    ats_max_jobs_per_board: int = 500
+    ats_discover: bool = True  # guess a company's board slug when no known board has jobs
+
     # Vector store backend ("pgvector" default; "qdrant" offloads kNN to Qdrant
     # while keeping Postgres as the source of truth for pages, passages, and FTS).
     vector_store: str = "pgvector"

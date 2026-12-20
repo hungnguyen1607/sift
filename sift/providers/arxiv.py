@@ -4,7 +4,7 @@ import httpx
 
 from sift.pipeline.models import Page
 
-from .base import Candidate, Provider, ProviderError, parse_ts
+from .base import Candidate, Provider, ProviderError, error_text, parse_ts
 
 _NS = {"atom": "http://www.w3.org/2005/Atom"}
 
@@ -29,7 +29,7 @@ class ArxivProvider(Provider):
                 params={"search_query": f"all:{query}", "max_results": limit},
             )
         except httpx.HTTPError as e:
-            raise ProviderError(f"arxiv: {type(e).__name__}: {e}") from e
+            raise ProviderError(error_text(self.name, e)) from e
         if resp.status_code == 429:
             raise ProviderError("arxiv: rate limited upstream")
         if resp.status_code >= 400:

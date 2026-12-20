@@ -76,6 +76,28 @@ async def test_unexpected_maintenance_error_does_not_stop_the_worker(monkeypatch
     assert calls["run_once"] == 1
 
 
+def test_entity_store_settings_defaults():
+    s = Settings()
+    assert s.entity_store is True
+    assert s.entity_store_min_confidence == 0.6
+    assert s.entity_retention_days == 180
+
+
+async def test_entity_purge_error_does_not_stop_maintain(monkeypatch):
+    class BrokenStore:
+        def __init__(self, pool):
+            pass
+
+        async def purge(self, days):
+            raise RuntimeError("purge failed")
+
+    import sift.entities.store as store_mod
+
+    monkeypatch.setattr(store_mod, "EntityStore", BrokenStore)
+    calls, _ = await _run_serve(PgVectorStore(), monkeypatch)
+    assert calls["run_once"] == 1
+
+
 def _patch_queue(monkeypatch, events, handler):
     job = Job(1, "index_page", {"url": "https://a.dev"}, 1)
 

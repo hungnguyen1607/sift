@@ -115,6 +115,7 @@ class FindQuery:
     terms: str = ""  # the subject words left after parsing (search + match on these)
     topic: str = ""  # soft context: "climate startups" in "founders of climate startups"
     company: str | None = None
+    company_from: str | None = None  # "text" | "position" | "known" | "filter"
     companies: list[str] = field(default_factory=list)  # "at Stripe or Plaid": all of them
     roles: list[str] = field(default_factory=list)
     seniority: str | None = None
@@ -215,6 +216,29 @@ _SENIORITY_STRIP = re.compile(
     re.I,
 )
 # "at X" that is a kind of employer, not a company name.
+ROLE_MODIFIERS: frozenset[str] = frozenset(
+    """
+python java javascript typescript rust go golang ruby rails php kotlin swift scala
+elixir haskell perl c c++ c# .net dotnet node nodejs react angular vue svelte
+django flask spring sql nosql graphql html css sass ios android flutter unity
+unreal linux unix windows aws azure gcp cloud devops devsecops sre mlops dataops
+data ml ai llm nlp computer vision machine learning deep analytics bi etl
+frontend front-end backend back-end fullstack full-stack full stack web mobile
+embedded firmware hardware software systems network networking security cyber
+cybersecurity infrastructure platform site reliability qa test testing quality
+automation ux ui product project program account sales marketing growth content
+social media brand creative graphic visual motion design customer support success
+service field solutions technical research clinical medical dental nursing
+registered licensed certified practical general family pediatric legal financial
+finance accounting tax audit hr people talent recruiting payroll operations
+supply chain logistics procurement business strategy partnerships community
+communications public relations investor university campus graduate entry
+associate assistant deputy chief head staff principal senior junior lead
+intern apprentice freelance contract remote hybrid part-time full-time
+salesforce sap oracle workday hubspot shopify-plus wordpress
+""".split()
+)
+
 _GENERIC_ORG = {
     "home",
     "night",
@@ -344,6 +368,7 @@ def parse_query(
     type_hint: str = "auto",
     filters: dict | None = None,
     today: date | None = None,
+    known_companies: dict[str, str] | None = None,
 ) -> FindQuery:
     raw = " ".join(text.split())
     cleaned = _clean(raw)
@@ -430,6 +455,8 @@ def parse_query(
         end = chain[last_or][1] if last_or >= 0 else m.end()
         q.companies = [c for c in (n.company(x, from_query=True) for x in names) if c]
         q.company = q.companies[0] if q.companies else None
+        if q.company:
+            q.company_from = "text"
         if len(q.companies) < 2:
             q.companies = []  # one company: `company` says it all
         s = _cut(s, (m.start(), end))
@@ -461,6 +488,45 @@ def parse_query(
         rest = _SENIORITY_STRIP.sub(" ", s)
         rest = _FILLER.sub(" ", rest)
         rest = " ".join(rest.replace("?", " ").split())
+        if q.company is None and rest and known_companies:
+            m_end = _ROLE_END.search(rest)
+            role_part = rest[: m_end.start()].strip() if m_end else rest
+            words = role_part.split()
+            for size in (3, 2, 1):
+                if size >= len(words):
+                    continue
+                group = " ".join(words[:size])
+                key = n.company_key(group)
+                remaining = " ".join(words[size:])
+                if key in known_companies and n.has_role_noun(remaining):
+                    q.company = known_companies[key]
+                    q.company_from = "known"
+                    rest = " ".join(rest.split()[size:])
+                    break
+        if q.company is None and rest:
+            m_end = _ROLE_END.search(rest)
+            role_part = rest[: m_end.start()].strip() if m_end else rest
+            words = role_part.split()
+            collected: list[str] = []
+            for w in words[:3]:
+                wl = w.lower()
+                starts_upper = bool(w) and w[0].isupper()
+                is_acronym = w.isupper() and 2 <= len(w) <= 5
+                if (
+                    (starts_upper or is_acronym)
+                    and wl not in ROLE_MODIFIERS
+                    and wl not in _GENERIC_ORG
+                    and not n.has_role_noun(w)
+                ):
+                    collected.append(w)
+                else:
+                    break
+            remaining = " ".join(words[len(collected) :])
+            if collected and n.has_role_noun(remaining):
+                q.company = n.company(" ".join(collected), from_query=True)
+                if q.company:
+                    q.company_from = "position"
+                    rest = " ".join(rest.split()[len(collected) :])
         roles, q.topic = _roles_and_topic(rest)
         q.roles = q.roles or roles
         q.terms = _tidy(rest)
@@ -473,6 +539,7 @@ def parse_query(
         val = _filter_value(key, val)  # unknown name or wrong kind -> BadFilter (422)
         if key == "company":
             val = n.company(val, from_query=True)
+            q.company_from = "filter"
         elif key == "companies":
             val = [c for c in (n.company(x, from_query=True) for x in val) if c]
         elif key == "roles":

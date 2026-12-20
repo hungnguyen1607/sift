@@ -686,3 +686,206 @@ def test_article_like(url, article):
     from sift.pipeline.verticals import article_like
 
     assert article_like(url) is article
+
+
+@pytest.mark.parametrize(
+    ("url", "title", "exp_title", "exp_company", "exp_location"),
+    [
+        # Plan cases 1-7
+        (
+            "https://job-boards.greenhouse.io/helsing/jobs/4741242101",
+            "Software Engineer - Ground to Air HMI - Helsing",
+            "Software Engineer - Ground to Air HMI",
+            "Helsing",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/helsing/jobs/4741242101",
+            "Software Engineer - Ground to Air HMI | Helsing",
+            "Software Engineer - Ground to Air HMI",
+            "Helsing",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/helsing/jobs/4741242101",
+            "Job Application for Software Engineer at Helsing",
+            "Software Engineer",
+            "Helsing",
+            None,
+        ),
+        (
+            "https://jobs.lever.co/kabam/123",
+            "Kabam - Data Analyst",
+            "Data Analyst",
+            "Kabam",
+            None,
+        ),
+        (
+            "https://jobs.lever.co/acme/123",
+            "Senior Python Engineer - Data (Remote)",
+            "Senior Python Engineer - Data (Remote)",
+            "Acme",
+            None,
+        ),
+        (
+            "https://jobs.ashbyhq.com/linear/123",
+            "Software Engineer @ Linear",
+            "Software Engineer",
+            "Linear",
+            None,
+        ),
+        (
+            "https://ca.indeed.com/viewjob?jk=abc",
+            "Data Analyst - Acme Corp - Vancouver, BC",
+            "Data Analyst",
+            "Acme Corp",
+            "Vancouver, BC",
+        ),
+        (
+            "https://job-boards.greenhouse.io/helsing/jobs/1",
+            "Backend Engineer - Berlin, Germany - Helsing",
+            "Backend Engineer",
+            "Helsing",
+            "Berlin, Germany",
+        ),
+        # Real titles collected from /v1/search
+        (
+            "https://www.jobs.lever.co/Helsing/27205cbf-d3cd-42ef-a525-3d8f0edf1c68",
+            "Helsing - Software Engineer - Test Automation",
+            "Software Engineer - Test Automation",
+            "Helsing",
+            None,
+        ),
+        (
+            "https://job-boards.eu.greenhouse.io/helsing/jobs/4125061101",
+            "Software Engineer - Backend - Helsing",
+            "Software Engineer - Backend",
+            "Helsing",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/helsing/jobs/4953558101",
+            "Software Engineer, Rust - Helsing",
+            "Software Engineer, Rust",
+            "Helsing",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/helsing/jobs/5028719101",
+            "AI Research Engineer - ML & Signal Processing - Helsing",
+            "AI Research Engineer - ML & Signal Processing",
+            "Helsing",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/spacex/jobs/8940471002",
+            "Job Application for Software Engineer (Platform Team) at SpaceX",
+            "Software Engineer (Platform Team)",
+            "SpaceX",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/orcasecurity/jobs/6161068004",
+            "Software Engineering Team Manager - Orca Security",
+            "Software Engineering Team Manager",
+            "Orca Security",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/samsara/jobs/8115078",
+            "Staff Software Engineer - Remote - Canada - Samsara",
+            "Staff Software Engineer",
+            "Samsara",
+            "Remote, Canada",
+        ),
+        (
+            "https://job-boards.greenhouse.io/coveoen/jobs/8916788002",
+            "Staff Software Developer, Data Platform - Coveo",
+            "Staff Software Developer, Data Platform",
+            "Coveo",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/stripe/jobs/8293644",
+            "Stripe Careers | Staff Software Engineer, Code Forge",
+            "Staff Software Engineer, Code Forge",
+            "Stripe",
+            None,
+        ),
+        # Part 5b new cases
+        (
+            "https://job-boards.greenhouse.io/forbesbrosgroupofcompanies",
+            "Jobs at Forbes Bros. Group of Companies",
+            None,
+            "Forbes Bros. Group of Companies",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/blueskytelepsych",
+            "Jobs at BlueSky Telepsych - Greenhouse Software",
+            None,
+            "BlueSky Telepsych",
+            None,
+        ),
+        (
+            "https://jobs.lever.co/sait",
+            "SAIT jobs - Lever",
+            None,
+            "SAIT",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/helsing/jobs",
+            "Jobs at Helsing",
+            None,
+            "Helsing",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/tide/jobs/1",
+            "Staff Software Engineer, AI Foundations - Greenhouse",
+            "Staff Software Engineer, AI Foundations",
+            "Tide",
+            None,
+        ),
+        (
+            "https://job-boards.greenhouse.io/fanaticsfbg/jobs/4282689009",
+            "Job Application for Senior Software Engineer - Exchange at Fanatics ...",
+            "Senior Software Engineer - Exchange",
+            "Fanatics",
+            None,
+        ),
+    ],
+)
+def test_job_fields_from_title_board_hosts(url, title, exp_title, exp_company, exp_location):
+    from sift.pipeline.verticals.fields import job_fields_from_title
+    from sift.providers.base import Candidate
+
+    f = job_fields_from_title(Candidate(url=url, title=title, snippet="", source="test"))
+    assert f.get("title") == exp_title
+    assert f.get("company") == exp_company
+    assert f.get("location") == exp_location
+
+
+def test_board_index_flag_set_only_on_list_pages():
+    from sift.pipeline.verticals.fields import job_fields_from_title
+    from sift.providers.base import Candidate
+
+    idx = job_fields_from_title(
+        Candidate(
+            url="https://job-boards.greenhouse.io/helsing/jobs",
+            title="Jobs at Helsing",
+            snippet="",
+            source="test",
+        )
+    )
+    assert idx.get("board_index") is True
+    job = job_fields_from_title(
+        Candidate(
+            url="https://job-boards.greenhouse.io/helsing/jobs/4741242101",
+            title="Software Engineer - Ground to Air HMI - Helsing",
+            snippet="",
+            source="test",
+        )
+    )
+    assert "board_index" not in job

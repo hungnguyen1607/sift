@@ -1,0 +1,106 @@
+{
+  "jobs": [
+    {
+      "absolute_url": "https://helsing.ai/jobs/4953387101?gh_jid=4953387101",
+      "data_compliance": [
+        {
+          "type": "gdpr",
+          "requires_consent": false,
+          "requires_processing_consent": false,
+          "requires_retention_consent": false,
+          "retention_period": null,
+          "demographic_data_consent_applies": false
+        }
+      ],
+      "internal_job_id": 4512593101,
+      "location": {
+        "name": "Munich - Berlin - London - Paris"
+      },
+      "metadata": [
+        {
+          "id": 7229084101,
+          "name": "Confidential role",
+          "value": false,
+          "value_type": "yes_no"
+        }
+      ],
+      "id": 4953387101,
+      "updated_at": "2026-12-07T04:30:39-05:00",
+      "requisition_id": "815",
+      "title": "AI Research Engineer - GPU Simulation",
+      "company_name": "Helsing",
+      "first_published": "2026-08-21T06:28:24-04:00",
+      "language": "en",
+      "application_deadline": null
+    },
+    {
+      "absolute_url": "https://helsing.ai/jobs/5028719101?gh_jid=5028719101",
+      "data_compliance": [
+        {
+          "type": "gdpr",
+          "requires_consent": false,
+          "requires_processing_consent": false,
+          "requires_retention_consent": false,
+          "retention_period": null,
+          "demographic_data_consent_applies": false
+        }
+      ],
+      "internal_job_id": 4547085101,
+      "location": {
+        "name": "Munich - Berlin - London - Paris"
+      },
+      "metadata": [
+        {
+          "id": 7229084101,
+          "name": "Confidential role",
+          "value": false,
+          "value_type": "yes_no"
+        }
+      ],
+      "id": 5028719101,
+      "updated_at": "2026-12-07T04:30:39-05:00",
+      "requisition_id": "944",
+      "title": "AI Research Engineer - ML & Signal Processing",
+      "company_name": "Helsing",
+      "first_published": "2026-11-06T15:17:47-05:00",
+      "language": "en",
+      "application_deadline": null
+    },
+    {
+      "absolute_url": "https://helsing.ai/jobs/5028731101?gh_jid=5028731101",
+      "data_compliance": [
+        {
+          "type": "gdpr",
+          "requires_consent": false,
+          "requires_processing_consent": false,
+          "requires_retention_consent": false,
+          "retention_period": null,
+          "demographic_data_consent_applies": false
+        }
+      ],
+      "internal_job_id": 4547097101,
+      "location": {
+        "name": "Munich - Berlin - London - Paris"
+      },
+      "metadata": [
+        {
+          "id": 7229084101,
+          "name": "Confidential role",
+          "value": false,
+          "value_type": "yes_no"
+        }
+      ],
+      "id": 5028731101,
+      "updated_at": "2026-12-07T04:30:39-05:00",
+      "requisition_id": "945",
+      "title": "AI Research Engineer - Reinforcement Learning",
+      "company_name": "Helsing",
+      "first_published": "2026-11-06T15:19:16-05:00",
+      "language": "en",
+      "application_deadline": null
+    }
+  ],
+  "meta": {
+    "total": 153
+  }
+}

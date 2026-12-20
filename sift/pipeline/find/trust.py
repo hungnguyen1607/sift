@@ -70,7 +70,7 @@ def confidence(
     best = max((source_trust(u, rec.get("_structured", False)) for u in sources), default=WEB)
     hosts = {host(u) for u in sources}
     score = best + min(0.24, 0.08 * max(0, len(hosts) - 1))
-    soft = ("location", "seniority", "remote", "role_detail", *relaxed)
+    soft = ("location", "seniority", "remote", "role_detail", "role_in_title", *relaxed)
     score -= 0.15 * sum(1 for k in soft if matched.get(k) is False)
     # The topic is what the question is about ("rust crates" for maintainers):
     # missing it usually means the wrong sense of the role, so it costs more.

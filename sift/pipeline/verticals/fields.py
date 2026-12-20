@@ -252,14 +252,123 @@ _JOB_TITLE_RES = (
     re.compile(r"^(?P<title>[^-]+?) - (?P<company>[^-]+?) - (?P<location>.+)$"),
 )
 _TITLE_SUFFIX = re.compile(
-    r"\s*(?:[|\-–]\s*(?:LinkedIn|Indeed(?:\.com)?|jobs\.lever\.co|Lever|Ashby|Greenhouse)\s*)+$",
+    r"\s*(?:[|\-–]\s*(?:Greenhouse Job Board|Greenhouse Software|jobs\.lever\.co|"
+    r"Lever Jobs|Ashby Jobs|Indeed(?:\.com)?|LinkedIn|Greenhouse|Lever|Ashby)\s*)+$",
+    re.I,
+)
+_LEADING_BOARD_PREFIX = re.compile(r"^(?:jobs|careers)\s+at\s+", re.I)
+_COMPANY_STRIP_RE = re.compile(
+    r"(?:^(?:jobs|careers)\s+at\s+|\s+(?:job\s+board|careers|jobs)$)",
     re.I,
 )
 _REMOTE = re.compile(r"(?i)\bremote\b")
+_SEG_SPLIT_RE = re.compile(r"\s+(?:-|–|\||·)\s+")
+_AT_TAIL_RE = re.compile(r"^(?P<head>.+?)\s+(?:at|@)\s+(?P<tail>[^-|–|·]+)$")
+_LOC_HINT_RE = re.compile(r"(?i)(?:,|\b(?:remote|hybrid|onsite|on-site)\b)")
+_PLACE_WORDS = frozenset(
+    {
+        "usa",
+        "us",
+        "uk",
+        "canada",
+        "germany",
+        "france",
+        "spain",
+        "italy",
+        "netherlands",
+        "sweden",
+        "switzerland",
+        "ireland",
+        "poland",
+        "austria",
+        "belgium",
+        "denmark",
+        "norway",
+        "finland",
+        "portugal",
+        "india",
+        "australia",
+        "new zealand",
+        "japan",
+        "singapore",
+        "israel",
+        "brazil",
+        "mexico",
+        "united states",
+        "united kingdom",
+        "emea",
+        "apac",
+        "latam",
+        "europe",
+        "north america",
+        "san francisco",
+        "new york",
+        "nyc",
+        "seattle",
+        "austin",
+        "boston",
+        "los angeles",
+        "chicago",
+        "denver",
+        "atlanta",
+        "miami",
+        "toronto",
+        "vancouver",
+        "montreal",
+        "ottawa",
+        "waterloo",
+        "london",
+        "berlin",
+        "munich",
+        "paris",
+        "amsterdam",
+        "dublin",
+        "zurich",
+        "stockholm",
+        "bangalore",
+        "bengaluru",
+        "hyderabad",
+        "tokyo",
+        "sydney",
+        "melbourne",
+        "tel aviv",
+    }
+)
 
 
 def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def _clean_company(s: str) -> str:
+    cleaned = s.strip()
+    while True:
+        nxt = _COMPANY_STRIP_RE.sub("", cleaned).strip()
+        if nxt == cleaned:
+            return cleaned
+        cleaned = nxt
+
+
+def _is_location_segment(seg: str) -> bool:
+    return bool(_LOC_HINT_RE.search(seg)) or seg.strip().lower() in _PLACE_WORDS
+
+
+def _slug_matches(segment: str, slug: str) -> bool:
+    ns, nslug = _norm(segment), _norm(slug)
+    if not ns or not nslug:
+        return False
+    if ns == nslug:
+        return True
+    return len(ns) >= 3 and len(nslug) >= 3 and (ns in nslug or nslug in ns)
+
+
+def _split_job_segments(title: str) -> list[str]:
+    segs = [s.strip() for s in _SEG_SPLIT_RE.split(title) if s.strip()]
+    if segs:
+        m = _AT_TAIL_RE.match(segs[-1])
+        if m:
+            segs = [*segs[:-1], m.group("head").strip(), m.group("tail").strip()]
+    return segs
 
 
 def _board_slug(url: str) -> str | None:
@@ -270,22 +379,79 @@ def _board_slug(url: str) -> str | None:
     return None
 
 
+def _is_board_index(url: str) -> bool:
+    """True when an ATS URL points to a company's job-list page rather than one job."""
+    host, segs = _host(url), _segments(url)
+    if not (_on(host, "lever.co") or _on(host, "ashbyhq.com") or _on(host, "greenhouse.io")):
+        return False
+    if segs[:2] == ["embed", "job_board"]:
+        return True
+    if not segs or segs[0].isdigit():
+        return False
+    return len(segs) == 1 or (len(segs) == 2 and segs[1].lower() == "jobs")
+
+
 def job_fields_from_title(c: Candidate) -> Fields:
     title = _TITLE_SUFFIX.sub("", c.title or "").strip()
     title = re.sub(r"\s*(?:\.{3}|…)$", "", title)  # engines cut long titles
     title = re.sub(r"\s+at$", "", title)  # … and leave "Engineer at" behind
+    had_board_prefix = bool(_LEADING_BOARD_PREFIX.match(title))
+    title = _LEADING_BOARD_PREFIX.sub("", title).strip()
     out: dict = {"platform": _platform(c.url)}
     slug = _board_slug(c.url)
-    company = role = location = None
-    host = _host(c.url)
-    if _on(host, "lever.co"):
-        # "Kabam - Data Analyst"; but "Senior Python Engineer - Data (Remote)"
-        # has no company, so the part before " - " must match the URL's slug.
-        head, sep, rest = title.partition(" - ")
-        if sep and slug and (_norm(head) in _norm(slug) or _norm(slug) in _norm(head)):
-            company, role = head, rest
+    if _is_board_index(c.url):
+        segs = _split_job_segments(title)
+        comp = next((s for s in segs if slug and _slug_matches(s, slug)), None)
+        if comp:
+            company = _clean_company(comp)
+        elif slug and _slug_matches(title, slug):
+            company = _clean_company(title)
+        elif slug and not slug.isdigit():
+            company = slug.replace("-", " ").title()
         else:
-            role = title
+            company = None
+        out.update(company=company, board_index=True)
+        return clean(out)
+
+    company = role = location = None
+    if slug and not slug.isdigit():
+        # Greenhouse "Job Application for … at …" and Ashby "… @ …" first.
+        for rx in (_JOB_TITLE_RES[0], _JOB_TITLE_RES[2]):
+            m = rx.match(title)
+            if m:
+                d = m.groupdict()
+                role = d.get("title")
+                cand_co = d.get("company")
+                if cand_co and _slug_matches(cand_co, slug):
+                    company = _clean_company(cand_co)
+                break
+        if role is None:
+            segs = _split_job_segments(title)
+            comp_idx = next((i for i, s in enumerate(segs) if _slug_matches(s, slug)), None)
+            if comp_idx is not None:
+                company = _clean_company(segs[comp_idx])
+                if comp_idx == 0:
+                    role = " - ".join(segs[1:]) or title
+                else:
+                    role_parts = [segs[0]]
+                    loc_parts: list[str] = []
+                    for s in segs[1:comp_idx]:
+                        if _is_location_segment(s):
+                            loc_parts.append(s)
+                        else:
+                            role_parts.append(s)
+                    for s in segs[comp_idx + 1 :]:
+                        if _is_location_segment(s):
+                            loc_parts.append(s)
+                    role = " - ".join(role_parts)
+                    if loc_parts:
+                        location = ", ".join(loc_parts)
+            else:
+                if had_board_prefix and len(segs) == 1:
+                    company = _clean_company(title) if _slug_matches(title, slug) else None
+                    role = None
+                else:
+                    role = title
     else:
         for rx in _JOB_TITLE_RES:
             m = rx.match(title)
@@ -295,6 +461,8 @@ def job_fields_from_title(c: Candidate) -> Fields:
                 break
     if not company and slug and not slug.isdigit():
         company = slug.replace("-", " ").title()
+    if role and company and _norm(role) == _norm(company):
+        role = None
     out.update(title=role, company=company, location=location)
     if _REMOTE.search(f"{c.title} {c.snippet}"):
         out["remote"] = True

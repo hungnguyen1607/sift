@@ -94,6 +94,7 @@ class SearXNGProvider(Provider):
         self.url = url.rstrip("/")
         self.categories = categories
         self.health = health or EngineHealth(protected=protected_engines)
+        self.site_engines = frozenset(protected_engines)
         # SearXNG's `timeout_limit`: answer with whatever engines replied by
         # then, instead of waiting ~3 s for one slow engine (Vimeo, Wikidata).
         self.engine_timeout = engine_timeout
@@ -227,13 +228,19 @@ class SearXNGProvider(Provider):
             elif r.get("engine"):
                 per_engine[r["engine"]].append(label)
 
-        self.health.report_quality(per_engine, kind="site" if targets else "general")
         by_cat = await self._engines_by_category()
+        peer_pool: set[str] = set()
+        for c in cats:
+            peer_pool.update(by_cat.get(c, ()))
+
+        if targets or judge:
+            self.health.report_quality(
+                per_engine,
+                kind="site" if targets else "general",
+                peers=peer_pool or None,
+            )
         if by_cat and not is_site:
-            expected: set[str] = set()
-            for c in cats:
-                expected.update(by_cat.get(c, ()))
-            expected -= cooling_before
+            expected = set(peer_pool) - cooling_before
             if engines is not None:
                 expected &= {e.strip() for e in engines.split(",") if e.strip()}
             unresp_names = [e[0] for e in unresponsive if e]
@@ -250,7 +257,7 @@ class SearXNGProvider(Provider):
                 break
 
         if not _retry and len(out) < max(3, limit // 5):
-            timed_out = self._timed_out_engines(unresponsive, engines)
+            timed_out = self._timed_out_engines(unresponsive, engines, site=is_site)
             if timed_out:
                 retried = ", ".join(sorted(timed_out))
                 note(f"retried timed-out engines: {retried}")
@@ -289,8 +296,11 @@ class SearXNGProvider(Provider):
             raise EnginesUnavailable(msg, short=short)
         return out
 
-    def _timed_out_engines(self, unresponsive: list, engines: str | None) -> set[str]:
+    def _timed_out_engines(
+        self, unresponsive: list, engines: str | None, *, site: bool = False
+    ) -> set[str]:
         cooling_now = set(self.health.cooling())
+        unfit_now = set(self.health.site_unfit()) if site else set()
         allowed = (
             {e.strip() for e in engines.split(",") if e.strip()} if engines is not None else None
         )
@@ -305,6 +315,8 @@ class SearXNGProvider(Provider):
                 and name not in cooling_now
                 and name not in SPECIAL_PURPOSE_ENGINES
                 and (allowed is None or name in allowed)
+                and (not site or not self.site_engines or name in self.site_engines)
+                and name not in unfit_now
             ):
                 out.add(name)
         return out
